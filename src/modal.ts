@@ -293,7 +293,11 @@ export async function openPiMinionsPicker(ctx: ExtensionContext): Promise<void> 
         // Today's cancel-confirm path, byte-identical: a workflow row in
         // workflowRows is by construction running, so any branch the user
         // reaches here through that filter is the cancel path.
-        if (await ctx.ui.confirm("Cancel workflow?", workflow.title)) {
+        if (
+          await ctx.ui.confirm("Cancel workflow?", workflow.title, {
+            blockedKind: "question",
+          })
+        ) {
           ctx.ui.notify(
             cancelWorkflowMessage(workflow.title, cancelWorkflow(id, defaultWorkflowDeps)),
             "info"
@@ -311,7 +315,11 @@ export async function openPiMinionsPicker(ctx: ExtensionContext): Promise<void> 
     const schedule = schedules.get(id);
     if (schedule) {
       // Today's stop path, unchanged.
-      if (await ctx.ui.confirm("Stop schedule?", `${schedule.title} (${schedule.cron})`)) {
+      if (
+        await ctx.ui.confirm("Stop schedule?", `${schedule.title} (${schedule.cron})`, {
+          blockedKind: "question",
+        })
+      ) {
         stopSchedule(id);
         void logJobEvent("unscheduled", { id, model: scheduleModel(schedule) });
         ctx.ui.notify(`Pi minion schedule "${schedule.title}" stopped.`, "info");
