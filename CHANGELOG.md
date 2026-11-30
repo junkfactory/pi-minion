@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0]
+
+- Report blockedKind question on cancel and stop confirms
+- Upgrade pi deps to 1.7.0, croner and minimatch to 11
+
+
 ## [0.5.0]
 
 - Bundled `routingTable` and `costGate` defaults removed from the shipped `pi-minion.json` — both are now defined only by your override file (`~/.pi/agent/extensions/pi-minion.json`); when `routingTable` is unset there is no table, so the primary agent picks the model and effort itself from the available models and asks the user when unsure, and when `costGate` is unset no cost gate is applied.
