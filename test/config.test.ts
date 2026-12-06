@@ -12,6 +12,7 @@ import {
   isModelPattern,
   isProviderAllowed,
   isProviderBlocked,
+  isValidAutoApproveSeconds,
   isValidMaxTurns,
   loadConfig,
   MAX_MAX_TURNS,
@@ -379,6 +380,47 @@ describe("maxTurns config", () => {
         loadWith(JSON.stringify({ maxTurns })),
         /Invalid pi-minion configuration/,
         `maxTurns=${String(maxTurns)} should be rejected`
+      );
+    }
+  });
+});
+
+describe("workflowAutoApproveSeconds config", () => {
+  // Same one-shot override-file pattern as the maxTurns tests above.
+  async function loadWith(overrideText: string): Promise<MinionConfig> {
+    const dir = await mkdtemp(join(tmpdir(), "pi-minion-test-"));
+    const overridePath = join(dir, "pi-minion.json");
+    try {
+      await writeFile(overridePath, overrideText, "utf8");
+      return await loadConfig(overridePath);
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  }
+
+  it("accepts 0, 10 and 3600 through the loadConfig merge", async () => {
+    assert.equal(isValidAutoApproveSeconds(0), true);
+    assert.equal(isValidAutoApproveSeconds(10), true);
+    assert.equal(isValidAutoApproveSeconds(3600), true);
+    for (const seconds of [0, 10, 3600]) {
+      assert.equal(
+        (await loadWith(JSON.stringify({ workflowAutoApproveSeconds: seconds })))
+          .workflowAutoApproveSeconds,
+        seconds
+      );
+    }
+  });
+
+  it("inherits the shipped config's 10-second default when the override omits it", async () => {
+    assert.equal((await loadWith("{}")).workflowAutoApproveSeconds, 10);
+  });
+
+  it("rejects an out-of-range, fractional, or non-numeric countdown at load", async () => {
+    for (const workflowAutoApproveSeconds of [-1, 10.5, 3601, "10"]) {
+      await assert.rejects(
+        loadWith(JSON.stringify({ workflowAutoApproveSeconds })),
+        /Invalid pi-minion configuration/,
+        `workflowAutoApproveSeconds=${String(workflowAutoApproveSeconds)} should be rejected`
       );
     }
   });

@@ -40,6 +40,10 @@ export type MinionConfig = {
   // absent = unlimited (no constant default). Bounds 1..100000, validated at
   // load like every other field. Absence stays undefined end to end.
   maxTurns?: number;
+  // Seconds the workflow confirm dialog waits before auto-approving. Whole
+  // number 0..3600; 0 disables the countdown (the dialog then waits for an
+  // explicit answer). Bundled default 10.
+  workflowAutoApproveSeconds?: number;
   pruneAfterDays?: number;
   maxOutputBytes?: number;
   maxResultPreviewBytes?: number;

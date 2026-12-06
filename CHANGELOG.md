@@ -1,10 +1,14 @@
 # Changelog
 
+## [0.7.0]
+
+- Upgrade pi deps to 1.8.0 (no code changes needed: none of 1.8.0's breaking changes touch this extension's imports).
+- New `workflowAutoApproveSeconds` config (bundled default `10`, whole number 0..3600, `0` disables): the workflow confirm dialog starts selected on Yes with a live `auto-approves in Ns` hint beside the Yes row — red at ≤5s — and approves by itself when the countdown elapses. Any keypress cancels the countdown and the pending approval and falls back to the safe No selection; a canceling printable key (including a leading `j`/`k`) types into the reason field instead of being dropped. Applies to both `run_pi_minion_workflow` and `schedule_pi_minion_workflow` confirmations. A dialog torn down by a session replacement (`/reload`, `/new`, fork, `switchSession`) can never auto-approve: the countdown clears via the component `dispose()` hook pi calls on overlay removal.
+
 ## [0.6.0]
 
 - Report blockedKind question on cancel and stop confirms
 - Upgrade pi deps to 1.7.0, croner and minimatch to 11
-
 
 ## [0.5.0]
 

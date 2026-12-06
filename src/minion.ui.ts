@@ -618,15 +618,23 @@ export type WorkflowConfirmResult = { approved: boolean; message?: string };
 /**
  * Yes/No approval overlay for a workflow plan. Approves only on "Yes"; "No"
  * may carry a typed reason. Esc, ctrl+c, or a stale ctx (session replaced)
- * all decline without one.
+ * all decline without one; overlay teardown (session replacement while the
+ * dialog is open) leaves the promise pending and can never auto-approve.
  */
 export async function confirmWorkflow(
   ctx: ExtensionContext,
-  confirm: WorkflowConfirm
+  confirm: WorkflowConfirm,
+  opts?: { autoApproveSeconds?: number }
 ): Promise<WorkflowConfirmResult> {
-  // Starts on "No": a stray enter must not spend money. The reason input is
-  // shown inline on "No" while it is selected; typing goes here.
-  let selected = CONFIRM_OPTIONS.indexOf("No");
+  // Starts on "No" — a stray enter must not spend money — unless the
+  // countdown is armed, which pre-selects "Yes" and shows the hint beside
+  // it. The reason input is shown inline on "No" while it is selected.
+  const wait = opts?.autoApproveSeconds ?? 0;
+  const auto = Number.isInteger(wait) && wait > 0;
+  let remaining = wait;
+  let interval: ReturnType<typeof setInterval> | undefined;
+  let settled = false;
+  let selected = auto ? CONFIRM_OPTIONS.indexOf("Yes") : CONFIRM_OPTIONS.indexOf("No");
   const reason = new Input({
     prompt: "reason: ",
     placeholder: "tell the orchestrator why…",
@@ -640,11 +648,32 @@ export async function confirmWorkflow(
     heightRatio: 0.9,
     width: "80%",
     make: (tui, done) => {
+      const finish = (r: WorkflowConfirmResult) => {
+        if (settled) return;
+        settled = true;
+        if (interval) clearInterval(interval);
+        interval = undefined;
+        done(r);
+      };
       const viewport = new Viewport();
       const optionRows = (theme: Theme, innerWidth: number): string[] =>
         CONFIRM_OPTIONS.map((option, i) => {
-          if (i !== selected) return `  ${theme.fg("text", option)}`;
-          if (option !== "No") return theme.fg("accent", `→ ${option}`);
+          if (i !== selected)
+            return (
+              `  ${theme.fg("text", option)}` +
+              (option !== "No" && interval !== undefined
+                ? theme.fg("muted", " · ") +
+                  theme.fg(remaining <= 5 ? "error" : "muted", `auto-approves in ${remaining}s`)
+                : "")
+            );
+          if (option !== "No")
+            return (
+              theme.fg("accent", `→ ${option}`) +
+              (interval !== undefined
+                ? theme.fg("muted", " · ") +
+                  theme.fg(remaining <= 5 ? "error" : "muted", `auto-approves in ${remaining}s`)
+                : "")
+            );
           const head = `→ ${option} · `;
           const reasonLine = reason.render(Math.max(1, innerWidth - visibleWidth(head)))[0];
           return theme.fg("accent", `→ ${option}`) + theme.fg("muted", " · ") + reasonLine;
@@ -687,52 +716,112 @@ export async function confirmWorkflow(
         indicators: true
       };
 
-      return new ModalShell<WorkflowConfirmResult>({
+      const shell = new ModalShell<WorkflowConfirmResult>({
         theme: ctx.ui.theme,
         tui,
-        done: (r) => done(r ?? { approved: false }),
+        done: (r) => finish(r ?? { approved: false }),
         spec,
         viewport: () => viewport,
         // Ports the old dialog's handleInput; every key is claimed so
         // ModalShell's scroll/esc defaults never run.
         input: (data, api) => {
+          // Any keypress cancels the pending auto-approval. Every key except
+          // enter itself then falls back to the safe "No" selection — applied
+          // AFTER the key's own handling, so the canceling key never acts on
+          // the re-selected option (an up-arrow must not bounce No back to
+          // Yes, a letter must not type into the reason field). Enter on the
+          // visibly preselected "Yes" stays an explicit approval.
+          let cancelFallback = false;
+          if (interval !== undefined) {
+            clearInterval(interval);
+            interval = undefined;
+            cancelFallback = !matchesKey(data, "enter") && data !== "\n";
+          }
+          const settleCancel = () => {
+            if (cancelFallback) selected = CONFIRM_OPTIONS.indexOf("No");
+          };
           // Same paging as the detail modal (shift+↑/↓); ↑/↓ belong to Yes/No here.
           if (matchesKey(data, "shift+up") || matchesKey(data, "pageUp")) {
             api.viewport.pageBy(-1, api.viewport.bodyRows, api.viewport.total);
+            settleCancel();
             api.requestRender();
             return true;
           }
           if (matchesKey(data, "shift+down") || matchesKey(data, "pageDown")) {
             api.viewport.pageBy(1, api.viewport.bodyRows, api.viewport.total);
+            settleCancel();
             api.requestRender();
             return true;
           }
-          // On "No", j/k are text for the reason, not navigation.
-          const vim = !onNo();
+          // On "No", j/k are text for the reason, not navigation. A canceling
+          // j/k is reason text too: the dialog is about to fall back to No,
+          // where j/k type into the reason — it must never navigate here,
+          // or the reason's first character is dropped.
+          const vim = !onNo() && !(cancelFallback && (data === "j" || data === "k"));
           if (matchesKey(data, "up") || (vim && data === "k")) {
             selected = Math.max(0, selected - 1);
           } else if (matchesKey(data, "down") || (vim && data === "j")) {
             selected = Math.min(CONFIRM_OPTIONS.length - 1, selected + 1);
           } else if (matchesKey(data, "enter") || data === "\n") {
             if (!onNo()) {
-              done({ approved: true });
+              finish({ approved: true });
               return true;
             }
             const message = reason.getValue().trim();
-            done(message ? { approved: false, message } : { approved: false });
+            finish(message ? { approved: false, message } : { approved: false });
             return true;
           } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-            done({ approved: false });
+            finish({ approved: false });
             return true;
           } else if (onNo()) {
             reason.handleInput(data);
           } else {
+            settleCancel();
+            // The canceling key was aimed at the reason field (pre-feature
+            // the dialog sat on No, so printable keys typed the reason):
+            // feed it there instead of silently dropping its first character.
+            if (cancelFallback) {
+              reason.handleInput(data);
+              api.requestRender();
+            }
             return true;
           }
+          settleCancel();
           api.requestRender();
           return true;
         }
       });
+      if (auto) {
+        interval = setInterval(() => {
+          if (settled) return;
+          remaining--;
+          if (remaining <= 0) {
+            finish({ approved: true });
+            return;
+          }
+          tui.requestRender();
+        }, 1000);
+        // Never hold the event loop open for a UI countdown.
+        interval.unref?.();
+      }
+      // pi calls dispose?.() both on a normal close (after done() resolves)
+      // and on overlay teardown — resetExtensionUI removes overlays without
+      // done(), leaving the mount promise pending. Killing the countdown
+      // there keeps a pending promise from ever being resolved approved by
+      // a timer that outlived its dialog (unapproved workflow start).
+      return {
+        render: (width: number) => shell.render(width),
+        handleInput: (data: string) => shell.handleInput(data),
+        invalidate: () => shell.invalidate(),
+        dispose: () => {
+          if (interval) clearInterval(interval);
+          interval = undefined;
+          settled = true;
+        }
+      };
+    },
+    finally: () => {
+      if (interval) clearInterval(interval);
     }
   });
 

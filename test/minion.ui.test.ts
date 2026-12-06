@@ -869,16 +869,33 @@ describe("workflow confirm overlay", () => {
     getThinkingBorderColor: (level: string) => (text: string) => `<think:${level}>${text}</>`
   };
 
-  function open(rows = 40) {
-    const { ctx, state } = fakeCtx();
-    void confirmWorkflow(ctx as any, confirm);
+  function openWith(
+    theme: ReturnType<typeof fakeTheme>,
+    opts?: { autoApproveSeconds?: number },
+    rows = 40
+  ) {
+    const { ctx, state } = fakeCtx(theme as any);
+    const pending = confirmWorkflow(ctx as any, confirm, opts);
     const results: WorkflowConfirmResult[] = [];
-    const component = state.customFactory!(fakeTui(rows), fakeTheme(), {}, (r) => results.push(r as WorkflowConfirmResult)) as {
+    const component = state.customFactory!(fakeTui(rows), theme, {}, (r) => {
+      results.push(r as WorkflowConfirmResult);
+      // Real pi resolves the custom() promise from the factory's done callback;
+      // fakeCtx leaves that to the test, so bridge it to observe the promise.
+      state.customResolve?.(r);
+    }) as {
       render(width: number): string[];
       handleInput(data: string): void;
     };
+    return { component, results, pending };
+  }
+
+  function open(rows = 40, opts?: { autoApproveSeconds?: number }) {
+    const { component, results } = openWith(fakeTheme(), opts, rows);
     return { component, results };
   }
+
+  // Let the modal's promise chain settle after a mocked timer tick.
+  const flush = () => new Promise((r) => setImmediate(r));
 
   it("styles only the title accent+bold; headings muted, effort colored", () => {
     const lines = renderWorkflowConfirmBody(styledTheme as any, confirm, 200);
@@ -1049,6 +1066,112 @@ describe("workflow confirm overlay", () => {
       }
     };
     assert.deepEqual(await confirmWorkflow(ctx as any, confirm), NO);
+  });
+
+  it("auto-approves when the countdown elapses", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { component, results, pending } = openWith(fakeTheme(), { autoApproveSeconds: 3 });
+    assert.match(component.render(60).join("\n"), /auto-approves in 3s/);
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    assert.deepEqual(await pending, YES);
+    assert.deepEqual(results, [YES]);
+  });
+
+  it("any keypress cancels the countdown and falls back to No; enter still resolves", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { component, results } = openWith(fakeTheme(), { autoApproveSeconds: 3 });
+    component.handleInput("x"); // claimed on Yes, but still cancels the countdown
+    const out = component.render(60).join("\n");
+    assert.doesNotMatch(out, /auto-approves/);
+    assert.match(out, /→ No/);
+    assert.match(out, /  Yes/); // unselected again: a stray key must not arm enter
+    for (let i = 0; i < 5; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    assert.deepEqual(results, [], "a cancelled countdown must not settle the modal");
+    component.handleInput("\r");
+    // "x" was aimed at the reason field (the dialog fell back to No), so
+    // enter declines with it — not silently as a bare No.
+    assert.deepEqual(results, [{ approved: false, message: "x" }]);
+  });
+
+  it("keeps the first character of a reason typed during the countdown", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { component, results } = openWith(fakeTheme(), { autoApproveSeconds: 10 });
+    for (const ch of "too pricey") component.handleInput(ch);
+    assert.doesNotMatch(component.render(60).join("\n"), /auto-approves/);
+    component.handleInput("\r");
+    assert.deepEqual(results, [{ approved: false, message: "too pricey" }]);
+  });
+
+  it("keeps a leading j/k of a reason typed during the countdown", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    for (const [reason, label] of [
+      ["just kidding", "j"],
+      ["keep going", "k"]
+    ] as const) {
+      const { component, results } = openWith(fakeTheme(), { autoApproveSeconds: 10 });
+      for (const ch of reason) component.handleInput(ch);
+      component.handleInput("\r");
+      assert.deepEqual(results, [{ approved: false, message: reason }], label);
+    }
+  });
+
+  it("overlay teardown (dispose) suppresses auto-approve", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { component, results } = openWith(fakeTheme(), { autoApproveSeconds: 3 });
+    (component as any).dispose?.(); // pi's resetExtensionUI path: no done(), promise left pending
+    for (let i = 0; i < 5; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    assert.deepEqual(results, [], "a torn-down dialog must never auto-approve");
+  });
+
+  it("colors the countdown hint by remaining time, beside Yes", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const theme = styledTheme as ReturnType<typeof fakeTheme>;
+    const { component } = openWith(theme, { autoApproveSeconds: 10 });
+    const yesRow = () => component.render(120).find((l) => l.includes("Yes"))!;
+    assert.match(yesRow(), /<accent>→ Yes<\/>/);
+    assert.ok(yesRow().includes("<muted>auto-approves in 10s</>"), yesRow());
+    assert.doesNotMatch(component.render(120).join("\n"), /<error>auto-approves/);
+    for (let i = 0; i < 5; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    assert.ok(yesRow().includes("<error>auto-approves in 5s</>"), yesRow());
+    assert.doesNotMatch(component.render(120).join("\n"), /<muted>auto-approves/);
+  });
+
+  it("starts on No with no countdown without opts; ticks do nothing", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { component, results } = openWith(fakeTheme());
+    const out = component.render(60).join("\n");
+    assert.match(out, /→ No/);
+    assert.doesNotMatch(out, /auto-approves/);
+    for (let i = 0; i < 5; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    assert.deepEqual(results, []);
+    component.handleInput("\r");
+    assert.deepEqual(results, [NO]);
+  });
+
+  it("settles once when enter races the countdown", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { component, results } = openWith(fakeTheme(), { autoApproveSeconds: 3 });
+    component.handleInput("\r"); // Yes is preselected while counting
+    for (let i = 0; i < 5; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    assert.deepEqual(results, [YES]);
   });
 
   it("approves only for an approved result and passes a reason through", async () => {

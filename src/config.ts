@@ -48,6 +48,12 @@ export function isValidMaxTurns(value: number): boolean {
   return Number.isInteger(value) && value >= MIN_MAX_TURNS && value <= MAX_MAX_TURNS;
 }
 
+// A countdown must be a whole number of seconds inside 0..3600: 0 disables
+// auto-approve, and a fractional delay would render an unreadable timer.
+export function isValidAutoApproveSeconds(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= 3600;
+}
+
 // Merges a user-supplied override object over `base`. Falls back to `base`
 // unchanged (with a console warning) on unparsable or non-object JSON,
 // rather than throwing — a broken override shouldn't break the extension.
@@ -87,7 +93,9 @@ export async function loadConfig(overridePath: string = USER_CONFIG_PATH): Promi
     (config.usageNotes !== undefined && !isStrings(config.usageNotes)) ||
     (config.routingTable !== undefined && !isRoutingTableShape(config.routingTable)) ||
     (config.costGate !== undefined && !isStrings(config.costGate)) ||
-    (config.maxTurns !== undefined && !isValidMaxTurns(config.maxTurns))
+    (config.maxTurns !== undefined && !isValidMaxTurns(config.maxTurns)) ||
+    (config.workflowAutoApproveSeconds !== undefined &&
+      !isValidAutoApproveSeconds(config.workflowAutoApproveSeconds))
   ) {
     throw new Error(
       overrideText !== undefined

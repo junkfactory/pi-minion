@@ -407,7 +407,8 @@ async function confirmWorkflowRequest(
   const id = randomUUID();
   const answer = await confirmWorkflow(
     ctx,
-    formatWorkflowConfirm(request, config, scheduleLines?.(config))
+    formatWorkflowConfirm(request, config, scheduleLines?.(config)),
+    { autoApproveSeconds: config.workflowAutoApproveSeconds }
   );
   if (!answer.approved) {
     void logJobEvent("workflow_declined", {
