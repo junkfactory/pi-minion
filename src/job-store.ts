@@ -1,9 +1,10 @@
 import { readdir, rm, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createJobUI, type JobUI } from "./minion.ui.js";
 import { resolveAdapterForModel } from "./adapters/registry.js";
+import { logJobEvent } from "./log.js";
+import { JOB_ROOT } from "./paths.js";
 import {
   DISPLAY_ENTRY_TYPE,
   RESULT_MESSAGE_TYPE,
@@ -13,7 +14,7 @@ import {
   type MinionJob
 } from "./job-types.js";
 
-export const JOB_ROOT = join(homedir(), ".pi", "agent", "pi-minion");
+export { JOB_ROOT };
 
 export const jobs = new Map<string, MinionJob>();
 export const jobMeta = new Map<string, JobMetaEntry>();
@@ -35,9 +36,33 @@ const sessionAliases = new Map<string, string>();
 // bound yet (between a non-quit session_shutdown and the next session_start).
 // Only sessions in `replacing` hold posts, so one that really ended still
 // drops them instead of queueing forever. Flushed on bind.
-type PendingPost = { content: string; displayContent?: string; details: Record<string, unknown>; triggerTurn: boolean };
+type PendingPost = { content: string; displayContent: string; details: Record<string, unknown>; triggerTurn: boolean; track?: boolean };
 const pendingPosts = new Map<string, PendingPost[]>();
 const replacing = new Set<string>();
+const MAX_PENDING_POSTS = 50;
+const cappedLogged = new Set<string>();
+
+// Keeps the newest MAX_PENDING_POSTS per session; the cap is logged once per id.
+function enqueuePending(id: string, post: PendingPost): void {
+  const queue = [...(pendingPosts.get(id) ?? []), post];
+  if (queue.length > MAX_PENDING_POSTS) {
+    queue.splice(0, queue.length - MAX_PENDING_POSTS);
+    if (!cappedLogged.has(id)) {
+      cappedLogged.add(id);
+      void postLog("post_flush_failed", {
+        id,
+        model: "-",
+        detail: `reason=pending-cap dropped_oldest cap=${MAX_PENDING_POSTS}`
+      });
+    }
+  }
+  pendingPosts.set(id, queue);
+}
+
+let postLog: typeof logJobEvent = logJobEvent;
+export function setPostLogSinkForTest(sink?: typeof logJobEvent): void {
+  postLog = sink ?? logJobEvent;
+}
 
 export function resolveSessionId(sessionId: string): string {
   let id = sessionId;
@@ -50,7 +75,16 @@ export function bindSessionApi(sessionId: string, pi: ExtensionAPI): void {
   replacing.delete(sessionId);
   const pending = pendingPosts.get(sessionId);
   pendingPosts.delete(sessionId);
-  for (const post of pending ?? []) postToSession(sessionId, post.content, post.details, post.triggerTurn, post.displayContent);
+  const failed: PendingPost[] = [];
+  for (const post of pending ?? []) if (!deliver(sessionId, post)) failed.push(post);
+  if (failed.length > 0) {
+    void postLog("post_flush_failed", {
+      id: sessionId,
+      model: "-",
+      detail: `reason=flush-requeue count=${failed.length}`
+    });
+    for (const post of failed) enqueuePending(sessionId, post);
+  }
 }
 
 // Called on a non-quit session_shutdown: its replacement binds shortly.
@@ -77,7 +111,9 @@ export function rehomeJobs(from: string, to: string): void {
   const pending = pendingPosts.get(from);
   if (pending) {
     pendingPosts.delete(from);
-    pendingPosts.set(to, [...(pendingPosts.get(to) ?? []), ...pending]);
+    // Capped enqueue, not a raw concat: a replacement must not push the
+    // destination past MAX_PENDING_POSTS silently.
+    for (const post of pending) enqueuePending(to, post);
   }
 }
 
@@ -86,31 +122,83 @@ export function rehomeJobs(from: string, to: string): void {
 // session is mid-replacement, so the post waits for its replacement to bind
 // (see pendingPosts); if it quits instead, the content is still in result.md
 // and the child session.
+// Returns true when the post reached the session (entry + message delivered
+// without a throw) or was queued for a replacing session; false when dropped.
+function deliver(id: string, post: PendingPost): boolean {
+  const pi = sessionApi(id);
+  if (!pi) {
+    if (replacing.has(id)) {
+      enqueuePending(id, post);
+      return true;
+    }
+    void postLog("post_dropped", {
+      id,
+      model: "-",
+      detail: `reason=no-session-handle bytes=${Buffer.byteLength(post.content)}`
+    });
+    return false;
+  }
+  try {
+    pi.appendEntry(DISPLAY_ENTRY_TYPE, { content: post.displayContent, indent: true } satisfies PiMinionDisplayEntry);
+    pi.sendMessage(
+      { customType: RESULT_MESSAGE_TYPE, content: post.content, display: false, details: post.details },
+      { triggerTurn: post.triggerTurn, deliverAs: "followUp" }
+    );
+    // Armed here, not at postToSession, so a post queued for a replacing
+    // session arms only when this flush actually delivers it, under the id
+    // it was delivered under (rehomeJobs does not move awaitingTurn).
+    if (post.triggerTurn && post.track !== false) notePost(id, post);
+    return true;
+  } catch (error) {
+    // A handle can still go stale between a session's shutdown and its
+    // replacement's start; a throw here would be an uncaught exception
+    // that takes down the whole pi process.
+    const reason = error instanceof Error ? error.message : String(error);
+    void postLog("post_failed", {
+      id,
+      model: "-",
+      detail: `error="${reason.replaceAll('"', "'")}"`
+    });
+    return false;
+  }
+}
+
+// Posts handed to a session with triggerTurn=true, awaiting proof that a
+// turn started. Cleared by turn_start; re-issued once on agent_settled when
+// the session settles idle with no turn since the post (a queued follow-up
+// that no run will drain, or a sendMessage that swallowed a throw).
+type WatchdogPost = PendingPost & { retried: boolean };
+const awaitingTurn = new Map<string, WatchdogPost[]>();
+
+function notePost(sessionId: string, post: PendingPost): void {
+  const id = resolveSessionId(sessionId);
+  awaitingTurn.set(id, [...(awaitingTurn.get(id) ?? []), { ...post, retried: false }]);
+}
+
+export function noteTurnStarted(sessionId: string): void {
+  awaitingTurn.delete(resolveSessionId(sessionId));
+}
+
+// Returns the posts to re-issue (never-retried ones) when the session is
+// idle; undefined when it is still active — keep waiting.
+export function settleAwaitingPosts(sessionId: string, isIdle: boolean): WatchdogPost[] | undefined {
+  const id = resolveSessionId(sessionId);
+  if (!isIdle) return undefined;
+  const posts = awaitingTurn.get(id);
+  awaitingTurn.delete(id);
+  return posts?.filter((post) => !post.retried);
+}
+
 export function postToSession(
   sessionId: string,
   content: string,
   details: Record<string, unknown>,
   triggerTurn: boolean,
-  displayContent: string = content
-): void {
-  const id = resolveSessionId(sessionId);
-  const pi = sessionApi(id);
-  if (!pi) {
-    if (replacing.has(id))
-      pendingPosts.set(id, [...(pendingPosts.get(id) ?? []), { content, displayContent, details, triggerTurn }]);
-    return;
-  }
-  try {
-    pi.appendEntry(DISPLAY_ENTRY_TYPE, { content: displayContent, indent: true } satisfies PiMinionDisplayEntry);
-    pi.sendMessage(
-      { customType: RESULT_MESSAGE_TYPE, content, display: false, details },
-      { triggerTurn, deliverAs: "followUp" }
-    );
-  } catch {
-    // A handle can still go stale between a session's shutdown and its
-    // replacement's start; a throw here would be an uncaught exception
-    // that takes down the whole pi process.
-  }
+  displayContent: string = content,
+  opts: { track?: boolean } = {}
+): boolean {
+  const post: PendingPost = { content, displayContent, details, triggerTurn, track: opts.track };
+  return deliver(resolveSessionId(sessionId), post);
 }
 
 export function getJobUI(ctx: ExtensionContext): JobUI {

@@ -1,6 +1,6 @@
 import { appendFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { JOB_ROOT } from "./job-store.js";
+import { JOB_ROOT } from "./paths.js";
 
 // Inside JOB_ROOT, next to the job dirs — a terse job-lifecycle log
 // (started/exited/errored/cancelled only, never stdout/stderr/UI events),
@@ -32,7 +32,13 @@ export type JobLogEvent =
   | "minion_invalid"
   // A minion's `tools` list ignored because the merged model runs on a
   // non-claude adapter; job_id is the minion name since no job is involved.
-  | "minion_tools_ignored";
+  | "minion_tools_ignored"
+  // Workflow summary / job result delivery through postToSession. job_id is
+  // the owning session id; there is no model for a session-level event.
+  | "post_dropped"
+  | "post_failed"
+  | "post_flush_failed"
+  | "post_retry";
 
 // logPath/rotatedPath/maxBytes default to the real ~/.pi paths, overridable
 // so tests can exercise rotation against a temp dir (same rationale as

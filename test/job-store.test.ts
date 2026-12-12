@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { Writable } from "node:stream";
 import {
   bindSessionApi,
@@ -7,6 +7,7 @@ import {
   jobIdsOwnedBySession,
   jobMeta,
   jobs,
+  noteTurnStarted,
   postToSession,
   rehomeJobs,
   releaseSessionApi,
@@ -14,12 +15,20 @@ import {
   resolveOwnedJob,
   resolveSessionId,
   sessionApi,
+  setPostLogSinkForTest,
+  settleAwaitingPosts,
   steerJob
 } from "../src/job-store.js";
 import { createClaudeAdapter } from "../src/adapters/claude.js";
 import { setAdaptersForTest } from "../src/adapters/registry.js";
 import { createFakeAdapter, fakeConfig } from "./fakes.js";
 import type { JobMetaEntry } from "../src/job-types.js";
+
+// Captures delivery outcomes instead of writing the real pi-minion.log.
+const logged: Array<{ status: string; detail: string }> = [];
+setPostLogSinkForTest(async (status, info) => {
+  logged.push({ status, detail: info.detail ?? "" });
+});
 
 describe("jobIdsOwnedBySession", () => {
   it("selects only jobs started by the given session", () => {
@@ -263,6 +272,118 @@ describe("posts during a session replacement", () => {
     const rebound = recorder();
     bindSessionApi("quit-1", rebound.pi);
     assert.equal(rebound.sent.length, 0);
+  });
+});
+
+const noopPi = () => ({ appendEntry: () => {}, sendMessage: () => {} }) as any;
+
+describe("delivery logging", () => {
+  beforeEach(() => {
+    logged.length = 0;
+  });
+
+  it("returns false and logs post_dropped when no handle is bound and the session is not replacing", () => {
+    assert.equal(postToSession("log-none", "x", {}, false), false);
+    assert.equal(logged[0].status, "post_dropped");
+    assert.match(logged[0].detail, /reason=no-session-handle/);
+  });
+
+  it("returns false and logs post_failed with the error when the handle throws", () => {
+    bindSessionApi("log-throw", {
+      appendEntry: () => {
+        throw new Error("stale handle");
+      }
+    } as any);
+    assert.equal(postToSession("log-throw", "x", {}, false), false);
+    assert.equal(logged[0].status, "post_failed");
+    assert.match(logged[0].detail, /stale handle/);
+  });
+
+  it("returns true and logs nothing for a delivered post", () => {
+    bindSessionApi("log-ok", noopPi());
+    assert.equal(postToSession("log-ok", "x", {}, false), true);
+    assert.equal(logged.length, 0);
+  });
+
+  it("returns true and logs nothing for a post queued during a replacement", () => {
+    const pi = noopPi();
+    bindSessionApi("log-held", pi);
+    releaseSessionApi("log-held", pi);
+    holdPostsFor("log-held");
+    assert.equal(postToSession("log-held", "x", {}, false), true);
+    assert.equal(logged.length, 0);
+  });
+});
+
+describe("flush requeue and pending cap", () => {
+  beforeEach(() => {
+    logged.length = 0;
+  });
+
+  it("re-queues a post whose flush throws, then delivers it on the next bind", () => {
+    const sent: string[] = [];
+    const pi = noopPi();
+    pi.sendMessage = (message: any) => sent.push(message.content);
+    bindSessionApi("flush-1", pi);
+    releaseSessionApi("flush-1", pi);
+    holdPostsFor("flush-1");
+    postToSession("flush-1", "summary", {}, false);
+    bindSessionApi("flush-1", {
+      appendEntry: () => {
+        throw new Error("boom");
+      },
+      sendMessage: () => {}
+    } as any);
+    assert.ok(logged.some((e) => e.status === "post_flush_failed" && /reason=flush-requeue/.test(e.detail)));
+    assert.deepEqual(sent, []);
+    bindSessionApi("flush-1", pi);
+    assert.deepEqual(sent, ["summary"]);
+  });
+
+  it("keeps the newest 50 pending posts and logs the cap once per session", () => {
+    const sent: string[] = [];
+    holdPostsFor("cap-1");
+    for (let i = 0; i < 60; i++) postToSession("cap-1", `p${i}`, {}, false);
+    const capped = logged.filter((e) => e.status === "post_flush_failed" && /reason=pending-cap/.test(e.detail));
+    assert.equal(capped.length, 1);
+    const pi = noopPi();
+    pi.sendMessage = (message: any) => sent.push(message.content);
+    bindSessionApi("cap-1", pi);
+    assert.equal(sent.length, 50);
+    assert.equal(sent[0], "p10");
+    assert.equal(sent[49], "p59");
+  });
+});
+
+describe("post delivery watchdog", () => {
+  it("re-issues a turn-triggering post once when the session settles idle with no turn", () => {
+    bindSessionApi("wd-1", noopPi());
+    postToSession("wd-1", "summary", { id: "x" }, true, "disp");
+    assert.equal(settleAwaitingPosts("wd-1", false), undefined);
+    const reposts = settleAwaitingPosts("wd-1", true);
+    assert.equal(reposts?.length, 1);
+    assert.equal(reposts![0].content, "summary");
+    assert.equal(reposts![0].displayContent, "disp");
+    assert.equal(settleAwaitingPosts("wd-1", true), undefined);
+  });
+
+  it("disarms when a turn starts", () => {
+    bindSessionApi("wd-2", noopPi());
+    postToSession("wd-2", "x", {}, true);
+    noteTurnStarted("wd-2");
+    assert.equal(settleAwaitingPosts("wd-2", true), undefined);
+  });
+
+  it("never tracks a post without triggerTurn, or one opting out with track: false", () => {
+    bindSessionApi("wd-3", noopPi());
+    postToSession("wd-3", "a", {}, false);
+    postToSession("wd-3", "b", {}, true, undefined, { track: false });
+    assert.equal(settleAwaitingPosts("wd-3", true), undefined);
+  });
+
+  it("does not track a post that was dropped", () => {
+    postToSession("wd-none", "x", {}, true);
+    assert.equal(settleAwaitingPosts("wd-none", true), undefined);
   });
 });
 

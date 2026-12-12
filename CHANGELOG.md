@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1]
+
+- Post delivery is now observable and self-healing. Every outcome logs to `pi-minion.log`: `post_failed` (the session handle rejected the post), `post_dropped` (no handle and the owning session had quit — the content is still in `result.md` and the workflow's child session), `post_flush_failed` (a post held during a session replacement that could not be delivered even after the replacement bound, or a pending-post cap overflow), and `post_retry` (a watchdog re-issue). Documented in TROUBLESHOOTING.
+- Posts held during a session replacement (`/reload`, `/new`, fork, resume) that fail delivery on the bind flush are re-queued instead of dropped, and the pending queue is capped at 50 per session with a once-per-session overflow log; moving pending posts to a replacement applies the same cap.
+- New single-retry watchdog: a post sent with a turn trigger that no turn ever picks up (possible while a background compaction such as pi-compact's is in flight and the run ends on an error path, or when the send fails asynchronously) is re-issued once when the session settles idle, tagged `watchdogRetry` in the message details so a later duplicate from pi's own queue drain is identifiable.
+- `session_start` rehomes and binds posts before adapter detection, so a slow or failing detection can no longer leave a session unbound and drop its posts.
+- New leaf `src/paths.ts` holds `JOB_ROOT`, breaking the `job-store` → `log` import cycle that the post logging would otherwise create.
+
 ## [0.7.0]
 
 - Upgrade pi deps to 1.8.0 (no code changes needed: none of 1.8.0's breaking changes touch this extension's imports).

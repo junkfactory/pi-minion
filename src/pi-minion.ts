@@ -8,13 +8,17 @@ import {
   holdPostsFor,
   jobIdsOwnedBySession,
   jobs,
+  noteTurnStarted,
   peekJobUI,
+  postToSession,
   pruneOldJobs,
   rehomeJobs,
   releaseSessionApi,
+  settleAwaitingPosts,
   stopJob
 } from "./job-store.js";
 import { DISPLAY_ENTRY_TYPE, type PiMinionDisplayEntry } from "./job-types.js";
+import { logJobEvent } from "./log.js";
 import { openPiMinionsPicker } from "./modal.js";
 import {
   rehomeSchedules,
@@ -123,6 +127,7 @@ export default function (pi: ExtensionAPI) {
     // sessionId matches the one actually quitting.
     const sessionId = ctx.sessionManager.getSessionId();
     releaseSessionApi(sessionId, pi);
+    noteTurnStarted(sessionId);
     if (event.reason !== "quit") {
       replacedSessionId = sessionId;
       holdPostsFor(sessionId);
@@ -141,13 +146,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (event, ctx) => {
-    // Only registered adapters receive startSession/refreshCatalog — wait for
-    // detection first (a no-op once the startup chain already ran, or while
-    // tests have pinned the registry). Skipped only when loadConfig() failed;
-    // without a config there is nothing to detect against. Loads the config
-    // itself when the startup chain hasn't resolved yet (see
-    // ensureRegistryReady) so this event's timing can't skip seeding.
-    await ensureRegistryReady();
     const sessionId = ctx.sessionManager.getSessionId();
     // Only a replacement consumes the handoff — a subagent's own session
     // starts with "startup" and must not take over the replaced session's jobs.
@@ -158,6 +156,13 @@ export default function (pi: ExtensionAPI) {
       replacedSessionId = undefined;
     }
     bindSessionApi(sessionId, pi);
+    // Only registered adapters receive startSession/refreshCatalog — wait for
+    // detection first (a no-op once the startup chain already ran, or while
+    // tests have pinned the registry). Skipped only when loadConfig() failed;
+    // without a config there is nothing to detect against. Loads the config
+    // itself when the startup chain hasn't resolved yet (see
+    // ensureRegistryReady) so this event's timing can't skip seeding.
+    await ensureRegistryReady();
     // Generic session-start hook over every registered adapter — the parent
     // process's live state (pi: its model registry; agy: kicks off a model
     // catalog refresh) gets captured here, so ownsModel routes against real
@@ -177,5 +182,29 @@ export default function (pi: ExtensionAPI) {
     // unrelated tool/command call happens to come next. No-op if no job has
     // ever run in this process (jobUI is only created lazily).
     peekJobUI()?.setCtx(ctx);
+  });
+
+  pi.on("turn_start", (_event, ctx) => {
+    noteTurnStarted(ctx.sessionManager.getSessionId());
+  });
+
+  pi.on("agent_settled", async (_event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    const reposts = settleAwaitingPosts(sessionId, ctx.isIdle());
+    for (const post of reposts ?? []) {
+      void logJobEvent("post_retry", {
+        id: sessionId,
+        model: "-",
+        detail: `bytes=${Buffer.byteLength(post.content)}`
+      });
+      postToSession(
+        sessionId,
+        post.content,
+        { ...post.details, watchdogRetry: true },
+        true,
+        post.displayContent,
+        { track: false }
+      );
+    }
   });
 }

@@ -101,6 +101,18 @@ session's posts until its replacement binds, and a replaced id resolves to
 its replacement (`resolveSessionId`), both for posts and for a job recorded
 mid-replacement. A session that really quit still drops them.
 
+**A workflow summary (or job result) never arrived, or the primary agent never reacted to one.**
+Four delivery outcomes are logged in `~/.pi/agent/pi-minion/pi-minion.log`:
+`post_failed` (the session handle rejected the post), `post_dropped` (no
+handle and the session had quit), `post_retry` (a watchdog re-issue after the
+session settled idle without starting a turn — this can happen while a
+background compaction, e.g. pi-compact's, is in flight; the retry is tagged
+`watchdogRetry` in the message details, so a later duplicate from pi's own
+queue drain is identifiable), and `post_flush_failed` (posts held during a
+session replacement that could not be delivered after the replacement bound,
+or that overflowed the 50-post pending cap). The full text is still in the
+job's `result.md` or the workflow's child session file.
+
 **The widget's preview line (or the open modal) shows nothing new for a
 long stretch, even though `stdout.json` is visibly growing.**
 A different bug from the stale-ctx one above — this one was in what
