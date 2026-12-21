@@ -18,6 +18,7 @@ import {
 } from "./util.js";
 import {
   isModelAllowed,
+  isModelBlocked,
   isProviderAllowed,
   modelMatchesPattern
 } from "../config.js";
@@ -69,12 +70,32 @@ function qualifyModel(model: string): string[] {
 // models.allowed matches the raw request string, and pi accepts both "id" and
 // "provider/id" for one model. Help lists the qualified form, so a bare
 // allowlist entry must still gate the qualified request: check the request,
-// then its bare id. (A qualified entry gating a bare request was already
-// rejected before this change.)
+// then its bare id. Blocks are checked on both forms first, so the fallback
+// can never rescue a blocked reference: a qualified entry ("github-copilot/claude*")
+// only matches the qualified form (minimatch never crosses "/", so it cannot
+// reach another provider's claude ids), while a bare entry ("claude*") blocks
+// every provider whose bare id it matches, and a concrete-id entry reaches
+// alias requests through the resolved-ref check: each resolved
+// "provider/id" is tested against the block list on both its qualified and
+// bare form, so the request is judged through the concrete entries the
+// catalog resolves it to, not the alias string itself. A request is blocked
+// through resolved refs only when EVERY match is blocked — a string shared
+// with a non-blocked
+// provider or version stays claimable, since pi resolves the concrete model
+// at spawn. Strings the catalog cannot identify keep the raw check only.
 function isPiModelAllowed(config: MinionConfig, model: string): boolean {
-  if (isModelAllowed(config, model)) return true;
   const id = bareId(model);
-  return id !== model && isModelAllowed(config, id);
+  if (isModelBlocked(config, model) || (id !== model && isModelBlocked(config, id))) return false;
+  // A request naming a catalog entry exactly is judged against the exact
+  // entries alone: pi resolves an exact id first, so a suffix-matching
+  // sibling ("x-gpt-6-luna" for a blocked "gpt-6-luna") must not re-admit
+  // what the exact form blocks. The every-blocked rule then applies to
+  // genuinely ambiguous alias resolution only.
+  const exact = exactRefs(model);
+  const refs = exact.length > 0 ? exact : resolvedRefs(model);
+  const blocked = (ref: string) => isModelBlocked(config, ref) || isModelBlocked(config, bareId(ref));
+  if (refs.length > 0 && refs.every(blocked)) return false;
+  return isModelAllowed(config, model) || (id !== model && isModelAllowed(config, id));
 }
 
 // pi's --model accepts patterns (short alias names like "luna" fuzzy-match
@@ -118,26 +139,57 @@ export function rawOwnsModel(model: string): boolean {
   );
 }
 
-// Provider identities pi would route this model string to — the exact id,
-// the "provider/alias" prefix, or every entry an alias suffix matches
-// (aliases can span providers: "luna" over opencode-go and
-// amazon-bedrock), deduped. Deliberately mirrors ownsModel's match logic
-// so claim and attribution never disagree; [] = catalog can't identify it.
-export function providersOf(model: string): string[] {
+// The catalog entries a request string resolves to — the exact bare id, a
+// catalogued provider/id reference, or every entry an alias suffix matches
+// (aliases can span providers: "luna" over opencode-go and amazon-bedrock).
+// Deliberately mirrors rawOwnsModel's match logic so claim, attribution, and
+// block resolution never disagree; [] = catalog can't identify it.
+function catalogMatches(model: string): NonNullable<ReturnType<ModelRegistry["getAvailable"]>> {
   const available = modelRegistry?.getAvailable();
   if (!available) return [];
   const lower = model.toLowerCase();
   const slash = lower.indexOf("/");
   const alias = slash === -1 ? lower : lower.slice(slash + 1);
-  const matches =
-    slash === -1
-      ? available.filter((c) => c.id.toLowerCase() === lower || c.id.toLowerCase().endsWith(`-${lower}`))
-      : available.filter(
-          (c) =>
-            c.provider.toLowerCase() === lower.slice(0, slash) &&
-            (c.id.toLowerCase() === alias || c.id.toLowerCase().endsWith(`-${alias}`))
-        );
-  return [...new Set(matches.map((c) => c.provider))];
+  return available.filter(
+    (c) =>
+      (slash === -1 || c.provider.toLowerCase() === lower.slice(0, slash)) &&
+      (c.id.toLowerCase() === alias || c.id.toLowerCase().endsWith(`-${alias}`))
+  );
+}
+
+// Provider identities pi would route this model string to, deduped.
+export function providersOf(model: string): string[] {
+  return [...new Set(catalogMatches(model).map((c) => c.provider))];
+}
+
+// Concrete "provider/id" refs a request string resolves to — each matching
+// entry's own id, so an alias request is judged through the ids pi would
+// resolve it to, not the alias string itself.
+function resolvedRefs(model: string): string[] {
+  return [...new Set(catalogMatches(model).map((c) => `${c.provider}/${c.id}`))];
+}
+
+// Concrete "provider/id" refs a request names exactly — the exact bare id or
+// exact provider/id form, without the alias suffix match. Narrower than
+// catalogMatches on purpose: a request that names a catalog entry exactly is
+// judged against only these, so a suffix-matching sibling cannot re-admit a
+// blocked model the exact form names. [] = no exact entry.
+function exactRefs(model: string): string[] {
+  const available = modelRegistry?.getAvailable();
+  if (!available) return [];
+  const lower = model.toLowerCase();
+  const slash = lower.indexOf("/");
+  return [
+    ...new Set(
+      available
+        .filter((c) =>
+          slash === -1
+            ? c.id.toLowerCase() === lower
+            : c.provider.toLowerCase() === lower.slice(0, slash) && c.id.toLowerCase() === lower.slice(slash + 1)
+        )
+        .map((c) => `${c.provider}/${c.id}`)
+    )
+  ];
 }
 
 export function buildArgs(request: MinionRequest, config: MinionConfig): string[] {

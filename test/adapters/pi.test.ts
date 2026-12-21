@@ -241,6 +241,205 @@ describe("rawOwnsModel / availableModels (config-gated)", () => {
     const adapter = createPiAdapter(fakeConfig({ models: { allowed: ["gpt-6-luna"], blocked: [] } }));
     assert.equal(adapter.ownsModel("opencode-go/gpt-6-luna"), true);
   });
+
+  it("a qualified models.blocked entry hides its provider's models (issue #2)", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["github-copilot/claude*"] } }));
+      assert.equal(adapter.ownsModel("github-copilot/claude-haiku-4.5"), false);
+      assert.equal(rawOwnsModel("github-copilot/claude-haiku-4.5"), true);
+      assert.deepEqual(adapter.availableModels(), ["anthropic/claude-opus-5-5"]);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("a qualified models.blocked entry is provider-scoped: other providers' matching bare ids stay", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["github-copilot/claude*"] } }));
+      assert.equal(adapter.ownsModel("anthropic/claude-opus-5-5"), true);
+      assert.ok(adapter.availableModels().includes("anthropic/claude-opus-5-5"));
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("a bare models.blocked entry blocks every provider whose bare id it matches", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["claude*"] } }));
+      assert.equal(adapter.ownsModel("github-copilot/claude-haiku-4.5"), false);
+      assert.equal(adapter.ownsModel("anthropic/claude-opus-5-5"), false);
+      assert.deepEqual(adapter.availableModels(), []);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("a bare request is blocked when every provider it resolves to is blocked (issue #2, bare form)", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["github-copilot/claude*"] } }));
+      assert.equal(adapter.ownsModel("claude-haiku-4.5"), false);
+      assert.equal(adapter.ownsModel("claude-opus-5-5"), true);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("a bare request shared by a blocked and an allowed provider stays claimable (pi resolves at spawn)", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "gpt-6-luna", provider: "opencode-go" },
+        { id: "gpt-6-luna", provider: "opencode" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["opencode-go/*"] } }));
+      assert.equal(adapter.ownsModel("gpt-6-luna"), true);
+      assert.equal(adapter.ownsModel("opencode-go/gpt-6-luna"), false);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("models.blocked matching is case-insensitive on both forms", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(
+        fakeConfig({ models: { allowed: [], blocked: ["GITHUB-COPILOT/CLAUDE*"] } })
+      );
+      assert.equal(adapter.ownsModel("github-copilot/claude-haiku-4.5"), false);
+      assert.equal(adapter.ownsModel("claude-haiku-4.5"), false);
+      assert.equal(adapter.ownsModel("anthropic/claude-opus-5-5"), true);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("a bare allowlist entry and a qualified block coexist (the 0.7.2 changelog scenario)", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(
+        fakeConfig({ models: { allowed: ["claude-opus-5-5"], blocked: ["github-copilot/claude*"] } })
+      );
+      assert.deepEqual(adapter.availableModels(), ["anthropic/claude-opus-5-5"]);
+      assert.equal(adapter.ownsModel("anthropic/claude-opus-5-5"), true);
+      assert.equal(adapter.ownsModel("github-copilot/claude-haiku-4.5"), false);
+      assert.equal(adapter.ownsModel("claude-haiku-4.5"), false);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("a bare allowed pattern expands across providers, then the qualified block prunes", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "claude-haiku-4.5", provider: "github-copilot" },
+        { id: "claude-opus-5-5", provider: "anthropic" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(
+        fakeConfig({ models: { allowed: ["claude*"], blocked: ["github-copilot/claude*"] } })
+      );
+      assert.deepEqual(adapter.availableModels(), ["anthropic/claude-opus-5-5"]);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("an alias request is blocked through the concrete ids it resolves to", () => {
+    setModelRegistry(fakeModelRegistry([{ id: "gpt-6-luna", provider: "opencode-go" }]));
+    try {
+      const qualified = createPiAdapter(
+        fakeConfig({ models: { allowed: [], blocked: ["opencode-go/gpt-6-luna"] } })
+      );
+      assert.equal(qualified.ownsModel("gpt-6-luna"), false);
+      assert.equal(qualified.ownsModel("luna"), false);
+      assert.equal(qualified.ownsModel("opencode-go/luna"), false);
+      assert.deepEqual(qualified.availableModels(), []);
+      // a bare entry reaches the alias through the resolved refs' bare ids
+      const bare = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["gpt-6-luna"] } }));
+      assert.equal(bare.ownsModel("luna"), false);
+      assert.equal(bare.ownsModel("opencode-go/luna"), false);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("an exact bare id is judged against its exact entries alone, not suffix-matching siblings", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "gpt-6-luna", provider: "opencode-go" },
+        { id: "x-gpt-6-luna", provider: "opencode" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(
+        fakeConfig({ models: { allowed: [], blocked: ["opencode-go/gpt-6-luna"] } })
+      );
+      assert.equal(adapter.ownsModel("gpt-6-luna"), false);
+      assert.equal(adapter.ownsModel("opencode-go/gpt-6-luna"), false);
+      // the unblocked sibling keeps its claim under both forms
+      assert.equal(adapter.ownsModel("x-gpt-6-luna"), true);
+      assert.equal(adapter.ownsModel("opencode/x-gpt-6-luna"), true);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
+
+  it("an alias shared by a blocked and an unblocked version stays claimable (pi resolves at spawn)", () => {
+    setModelRegistry(
+      fakeModelRegistry([
+        { id: "gpt-6-luna", provider: "opencode-go" },
+        { id: "gpt-6.1-luna", provider: "opencode-go" }
+      ])
+    );
+    try {
+      const adapter = createPiAdapter(
+        fakeConfig({ models: { allowed: [], blocked: ["opencode-go/gpt-6-luna"] } })
+      );
+      assert.equal(adapter.ownsModel("luna"), true);
+      assert.equal(adapter.ownsModel("opencode-go/luna"), true);
+      // a bare entry that matches only one resolved version also leaves the alias claimable
+      const bareEntry = createPiAdapter(fakeConfig({ models: { allowed: [], blocked: ["gpt-6-luna"] } }));
+      assert.equal(bareEntry.ownsModel("luna"), true);
+    } finally {
+      setModelRegistry(undefined);
+    }
+  });
 });
 
 describe("buildArgs", () => {

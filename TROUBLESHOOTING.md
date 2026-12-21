@@ -286,3 +286,20 @@ which does cross `/`:
 - `opencode-go/*contributor*` vs that provider's qualified ids → match
 
 The full rule is in the README's `models` config-table row.
+
+The same `/` rule scopes each form of a `models.blocked` entry, as enforced
+by the pi adapter (the other adapters and `run_pi_minion`'s request gate
+match the raw request string only): a bare pattern (`claude*`) blocks every
+provider whose model's bare id it matches (all claude models, anthropic's
+included), while a provider-qualified pattern (`github-copilot/claude*`)
+blocks only that provider's models and leaves e.g. `anthropic/claude*`
+available. For the pi adapter this covers both reference forms: a qualified
+block is authoritative for `provider/id` requests (its bare-id allowlist
+fallback can no longer re-admit a blocked model), and a request — bare,
+qualified, or alias — is blocked when every concrete catalog entry it
+resolves to is blocked. A string the catalog cannot identify is judged by
+the raw pattern only; a shared alias or id with a non-blocked provider or
+version stays claimable, since pi resolves the concrete model at spawn —
+so a block on only one version of a shared alias can still be routed
+around by pi's latest-version preference. Block the pattern covering every
+version you want hidden rather than a single one.
