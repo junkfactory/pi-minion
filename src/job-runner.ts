@@ -10,6 +10,7 @@ import type {
   AgentCliAdapter,
   MinionConfig,
   MinionRequest,
+  ModelBreakdown,
   TokenCounts,
   UsageTotals
 } from "./adapters/types.js";
@@ -54,7 +55,8 @@ import {
   markJobFinished,
   postToSession,
   pruneJobMeta,
-  resolveSessionId
+  resolveSessionId,
+  sessionApi
 } from "./job-store.js";
 import { logJobEvent, type JobLogEvent } from "./log.js";
 import { applyModalEvent } from "./modal.js";
@@ -897,6 +899,46 @@ export async function startJob(
           usage: finalUsage
         });
       } catch {}
+      // Also record the run's usage in the host session; child-session.ts keeps
+      // the on-disk copy. Skip silently when the session handle is unavailable
+      // (e.g. finishing during shutdown).
+      if (finalUsage) {
+        const entries: ModelBreakdown[] = finalUsage.perModel.length
+          ? finalUsage.perModel
+          : [
+              {
+                model: displayModel(),
+                costUsd: finalUsage.totalCostUsd ?? 0,
+                inputTokens: finalUsage.inputTokens,
+                outputTokens: finalUsage.outputTokens,
+                cacheWriteTokens: finalUsage.cacheWriteTokens,
+                cacheReadTokens: finalUsage.cacheReadTokens
+              }
+            ];
+        const hostPi = sessionApi(resolveSessionId(jobMeta.get(id)?.sessionId ?? sessionId));
+        if (typeof hostPi?.appendUsage === "function") {
+          const note = validRequest.minion || title;
+          try {
+            for (const entry of entries) {
+              hostPi.appendUsage({
+                kind: "subagent",
+                provider: adapter.command,
+                model: entry.model,
+                usage: {
+                  input: entry.inputTokens,
+                  output: entry.outputTokens,
+                  cacheRead: entry.cacheReadTokens,
+                  cacheWrite: entry.cacheWriteTokens,
+                  totalTokens:
+                    entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: entry.costUsd }
+                },
+                note
+              });
+            }
+          } catch {}
+        }
+      }
       const denialWarning = sawPermissionDenial
         ? `\n\n**Warning:** ${adapter.permissionDeniedWarning}`
         : "";

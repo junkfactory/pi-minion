@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { StepRunStats } from "../src/minion.ui.js";
 
 const realHome = process.env.HOME;
@@ -82,6 +82,10 @@ case "$line" in
   *MODE:long*)
      echo '{"type":"system","subtype":"init","model":"claude-fake-1"}'
      printf '%s\\n' '{"type":"result","result":"head line\\nline2\\nline3","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2}}'
+     exit 0 ;;
+  *MODE:multimodel*)
+     echo '{"type":"system","subtype":"init","model":"claude-sonnet-5"}'
+     echo '{"type":"result","result":"MULTI OK","total_cost_usd":0.3,"usage":{"input_tokens":3,"output_tokens":30},"modelUsage":{"claude-sonnet-5":{"inputTokens":1,"outputTokens":10,"cacheCreationInputTokens":100,"cacheReadInputTokens":1000,"costUSD":0.2},"claude-haiku-4-5":{"inputTokens":2,"outputTokens":20,"cacheCreationInputTokens":200,"cacheReadInputTokens":2000,"costUSD":0.1}}}'
      exit 0 ;;
   *MODE:late*)
      echo '{"type":"system","subtype":"init","model":"claude-fake-1"}'
@@ -286,13 +290,15 @@ function newSession() {
   const sessionId = `start-test-${++sessionCounter}`;
   const posts: Post[] = [];
   const entries: string[] = [];
+  const usageRecords: UsageRecord[] = [];
   const pi = {
     appendEntry: (_type: string, entry: { content: string }) => entries.push(entry.content),
     sendMessage: (msg: { content: string }, opts: { triggerTurn: boolean }) =>
-      posts.push({ content: msg.content, triggerTurn: opts.triggerTurn })
+      posts.push({ content: msg.content, triggerTurn: opts.triggerTurn }),
+    appendUsage: (record: UsageRecord) => usageRecords.push(record)
   } as unknown as ExtensionAPI;
   bindSessionApi(sessionId, pi);
-  return { sessionId, posts, entries };
+  return { sessionId, posts, entries, usageRecords };
 }
 
 const noop = () => {};
@@ -593,6 +599,42 @@ describe("startJob", () => {
     assert.equal(jobMeta.get(id)?.reportPath, join(JOB_ROOT, id, "result.md"));
     assert.equal(notes.length, 1);
     assert.match(notes[0], /started/);
+  });
+
+  it("records each model's usage in the host session once per finished job", async () => {
+    const { sessionId, posts, usageRecords } = newSession();
+    await startJob(request("multimodel"), workspace, sessionId, undefined, noop, fakeUI);
+    await waitFor(() => posts.length > 0 && usageRecords.length > 0);
+    assert.deepEqual(usageRecords, [
+      {
+        kind: "subagent",
+        provider: "claude",
+        model: "claude-sonnet-5",
+        usage: {
+          input: 1,
+          output: 10,
+          cacheRead: 1000,
+          cacheWrite: 100,
+          totalTokens: 1111,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.2 }
+        },
+        note: "Do a thing MODE:multimodel"
+      },
+      {
+        kind: "subagent",
+        provider: "claude",
+        model: "claude-haiku-4-5",
+        usage: {
+          input: 2,
+          output: 20,
+          cacheRead: 2000,
+          cacheWrite: 200,
+          totalTokens: 2222,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.1 }
+        },
+        note: "Do a thing MODE:multimodel"
+      }
+    ]);
   });
 
   it("caps the model-facing post while the display entry keeps the full preview", async () => {
