@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0]
+
+- Record minion job usage in the host session via pi.appendUsage
+
+
 ## [0.7.2]
 
 - Qualified `models.blocked` entries are authoritative again: the pi adapter's bare-id allowlist fallback (which lets a bare `models.allowed` entry gate a `provider/id` request) no longer overrides a block, so a config like `{ "models": { "blocked": ["github-copilot/claude*"] } }` hides those models from `help_pi_minion` and rejects them in `run_pi_minion` instead of re-admitting them bare. Block matching is now checked on both forms: a provider-qualified entry blocks only that provider's models (minimatch never crosses `/`), and a bare entry blocks every provider whose bare id it matches. A request naming a catalog entry exactly (bare id or `provider/id`) is judged against the exact entry alone, so a blocked model can no longer be run by dropping the provider prefix — a suffix-matching sibling cannot re-admit it. An alias-form request (`luna`, `provider/luna`) is judged through the concrete catalog ids it resolves to and blocked when every one of them is blocked; a shared alias or id with a non-blocked provider or version stays claimable, since pi resolves the concrete model at spawn — so a block on only one version of a shared alias can still be routed around by pi's latest-version preference.
