@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.0]
+
+`/pi-minions <name> <task…>` runs a named specialized minion directly as a background job, without the primary agent in the loop: the first token autocompletes the minion name (agent-lane minions tagged `(agent-lane only)`), the rest of the line is the required task, and the result posts to the transcript like any job; no arguments still opens the job browser. New minion-file frontmatter `inherit_context` attaches the session transcript to standalone runs — `true` for the full active context with compaction applied, a positive whole number for the compaction summary plus the last N user turns — serialized at request-capture time, frozen once on schedules, capped at 512 KiB total with 2 KiB per tool result, and combined under a label ahead of any agent-passed `context`; on `run_pi_minion` and `schedule_pi_minion`, `context` becomes optional when the named minion inherits. `help_pi_minion`'s minions list exposes the new `inheritContext` field. Minions whose file leaves `model`/`effort` unset stay routing-table targets for the primary agent: the slash command tags and refuses them with a user-facing hint instead of its old agent-facing error.
+
 ## [0.8.0]
 
 - Record minion job usage in the host session via pi.appendUsage

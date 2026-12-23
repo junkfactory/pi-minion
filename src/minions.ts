@@ -24,13 +24,16 @@ export interface MinionSummary {
   description: string;
   model: string | null;
   effort: string | null;
+  inheritContext: true | number | null;
 }
 
 // Parsed frontmatter plus the body, which is the minion's system prompt.
 // model/effort stay optional here (the summary surfaces their absence as null).
-export interface MinionDefinition extends Omit<MinionSummary, "model" | "effort"> {
+export interface MinionDefinition
+  extends Omit<MinionSummary, "model" | "effort" | "inheritContext"> {
   model?: string;
   effort?: string;
+  inheritContext?: true | number;
   tools?: string[];
   maxTurns?: number;
   maxBudgetUsd?: number;
@@ -77,6 +80,14 @@ function parseTools(value: unknown): string[] | undefined {
   return parts.map((part) => part.trim()).filter((part) => part !== "");
 }
 
+function optionalInheritContext(frontmatter: Record<string, unknown>): true | number | undefined {
+  const value = frontmatter["inherit_context"];
+  if (value === undefined || value === null || value === false) return undefined;
+  if (value === true) return true;
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  throw new Error("inherit_context must be true, false, or a positive whole number");
+}
+
 function optionalNumber(
   frontmatter: Record<string, unknown>,
   key: string,
@@ -120,6 +131,7 @@ function parseMinionFile(raw: string): Omit<MinionDefinition, "name"> {
     description,
     model: optionalString(frontmatter, "model"),
     effort: optionalString(frontmatter, "effort"),
+    inheritContext: optionalInheritContext(frontmatter),
     tools: parseTools(frontmatter.tools),
     maxTurns: optionalNumber(
       frontmatter,
@@ -188,11 +200,12 @@ export async function listMinions(
   log: MinionLog = defaultLog
 ): Promise<MinionSummary[]> {
   return (await scanMinions(dir, log)).map(
-    ({ name, description, model, effort }) => ({
+    ({ name, description, model, effort, inheritContext }) => ({
       name,
       description,
       model: model ?? null,
-      effort: effort ?? null
+      effort: effort ?? null,
+      inheritContext: inheritContext ?? null
     })
   );
 }

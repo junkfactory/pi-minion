@@ -182,7 +182,7 @@ describe("steering / maxTurns / teardown end to end", () => {
   it("steer: the steer_pi_minion tool writes a steer frame the fake pi child receives on stdin", async () => {
     const { sessionId, posts } = newSession();
     const id = await startJob(
-      { task: "Do a thing MODE:steer", workspace, model: MODEL, effort: "medium" },
+      { task: "Do a thing MODE:steer", workspace, model: MODEL, effort: "medium", context: "No prior context." },
       workspace, sessionId, undefined, noop, fakeUI
     );
     const job = jobs.get(id);
@@ -210,7 +210,7 @@ describe("steering / maxTurns / teardown end to end", () => {
   it("cap: maxTurns=1 stops the cycling run as cancelled with 'maxTurns=1 reached'", async () => {
     const { sessionId, posts } = newSession();
     const id = await startJob(
-      { task: "Do a thing MODE:cap", workspace, model: MODEL, effort: "medium", maxTurns: 1 },
+      { task: "Do a thing MODE:cap", workspace, model: MODEL, effort: "medium", context: "No prior context.", maxTurns: 1 },
       workspace, sessionId, undefined, noop, fakeUI
     );
     await waitFor(() => posts.length > 0);
@@ -226,7 +226,7 @@ describe("steering / maxTurns / teardown end to end", () => {
   it("teardown: a settled run closes the child's stdin promptly and the child exits without escalation", async () => {
     const { sessionId, posts } = newSession();
     const id = await startJob(
-      { task: "Do a thing MODE:settle", workspace, model: MODEL, effort: "medium" },
+      { task: "Do a thing MODE:settle", workspace, model: MODEL, effort: "medium", context: "No prior context." },
       workspace, sessionId, undefined, noop, fakeUI
     );
     const stdin = jobs.get(id)?.stdin;
@@ -254,7 +254,7 @@ describe("steering / maxTurns / teardown end to end", () => {
     // broke and the child was left running until its timeout.
     const { sessionId, posts } = newSession();
     const id = await startJob(
-      { task: "Do a thing MODE:race", workspace, model: MODEL, effort: "medium", maxTurns: 1, timeoutMs: 20_000 },
+      { task: "Do a thing MODE:race", workspace, model: MODEL, effort: "medium", context: "No prior context.", maxTurns: 1, timeoutMs: 20_000 },
       workspace, sessionId, undefined, noop, fakeUI
     );
     await waitFor(() => posts.length > 0, 5_000);
@@ -267,7 +267,7 @@ describe("steering / maxTurns / teardown end to end", () => {
   it("cap: a broken stdin channel still stops the child by signal, not by the dead channel", async () => {
     const { sessionId, posts } = newSession();
     const id = await startJob(
-      { task: "Do a thing MODE:broken", workspace, model: MODEL, effort: "medium", maxTurns: 1 },
+      { task: "Do a thing MODE:broken", workspace, model: MODEL, effort: "medium", context: "No prior context.", maxTurns: 1 },
       workspace, sessionId, undefined, noop, fakeUI
     );
     // The child closed its own stdin end, so the cap's abort frame fails with

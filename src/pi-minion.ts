@@ -1,10 +1,11 @@
-import { getMarkdownTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { DEFAULT_PRUNE_AFTER_DAYS, loadConfig, readShortcutConfigSync, resolveShortcut } from "./config.js";
 import { setShowGlyphs } from "./glyphs.js";
 import { ensureRegistry, listAdapters } from "./adapters/registry.js";
 import {
   bindSessionApi,
+  getJobUI,
   holdPostsFor,
   jobIdsOwnedBySession,
   jobs,
@@ -17,6 +18,15 @@ import {
   settleAwaitingPosts,
   stopJob
 } from "./job-store.js";
+import { startJob, validateRequest } from "./job-runner.js";
+import { listMinions, resolveMinion, type MinionDefinition, type MinionSummary } from "./minions.js";
+import {
+  combineInheritedContext,
+  entriesFromAgentMessages,
+  serializeInheritedContext
+} from "./session-context.js";
+import type { MinionConfig, MinionRequest } from "./adapters/types.js";
+import type { JobUI } from "./minion.ui.js";
 import { DISPLAY_ENTRY_TYPE, type PiMinionDisplayEntry } from "./job-types.js";
 import { logJobEvent } from "./log.js";
 import { openPiMinionsPicker } from "./modal.js";
@@ -61,6 +71,138 @@ export async function ensureRegistryReady(): Promise<void> {
   if (!config) return;
   bootstrappedConfig = config;
   await ensureRegistry(config);
+}
+
+export type PiMinionsCommandDeps = {
+  listMinions: () => Promise<MinionSummary[]>;
+  resolveMinion: (name: string) => Promise<MinionDefinition>;
+  validateRequest: (request: MinionRequest, cwd: string, config: MinionConfig) => Promise<MinionRequest>;
+  loadConfig: () => Promise<MinionConfig>;
+  startJob: (
+    request: MinionRequest,
+    cwd: string,
+    sessionId: string,
+    parentSessionFile: string | undefined,
+    notify: (message: string) => void,
+    jobUI: JobUI
+  ) => Promise<string>;
+};
+
+const piMinionsCommandDeps: PiMinionsCommandDeps = {
+  listMinions,
+  resolveMinion,
+  validateRequest,
+  loadConfig,
+  startJob
+};
+
+// Test seam: injected deps let tests exercise the command without spawning a
+// real job or touching the user's minion directory/config.
+// A minion whose file pins both model and effort runs directly; leaving
+// either unset makes it an agent-lane minion: the primary agent classifies
+// the task per run (routing table) and delegates it via run_pi_minion.
+function agentLaneOnly(m: { model: string | null; effort: string | null }): boolean {
+  return m.model === null || m.effort === null;
+}
+
+export async function getPiMinionsArgumentCompletions(
+  prefix: string,
+  deps: Pick<PiMinionsCommandDeps, "listMinions"> = piMinionsCommandDeps
+): Promise<Array<{ value: string; label: string }> | null> {
+  if (/\s/.test(prefix.trim())) return null;
+  // Direct runs are the explicit lane: a minion the file leaves without
+  // model/effort is an agent-lane minion (the primary agent classifies it per
+  // run and delegates via run_pi_minion), so it is shown but tagged instead of
+  // silently omitted — an invisible missing entry would look like a bug.
+  const names = (await deps.listMinions()).filter((m) => m.name.startsWith(prefix.trim()));
+  return names.length
+    ? names.map((m) => ({
+        value: m.name,
+        label: agentLaneOnly(m) ? `${m.name} (agent-lane only)` : m.name
+      }))
+    : null;
+}
+
+export async function handlePiMinionsCommand(
+  args: string,
+  ctx: ExtensionContext,
+  deps: PiMinionsCommandDeps = piMinionsCommandDeps
+): Promise<void> {
+  const trimmed = args.trim();
+  if (!trimmed) {
+    await openPiMinionsPicker(ctx);
+    return;
+  }
+  const whitespace = trimmed.search(/\s/);
+  const name = whitespace === -1 ? trimmed : trimmed.slice(0, whitespace);
+  const task = whitespace === -1 ? "" : trimmed.slice(whitespace).trim();
+  if (!task) {
+    const names = (await deps.listMinions()).map((m) =>
+      agentLaneOnly(m) ? `${m.name} (agent-lane only)` : m.name
+    );
+    ctx.ui.notify(
+      `Usage: /pi-minions <name> <task…> (no arguments opens the job browser). Valid names: ${names.length ? names.join(", ") : "none"}.`,
+      "info"
+    );
+    return;
+  }
+  let minion: MinionDefinition;
+  try {
+    minion = await deps.resolveMinion(name);
+  } catch (error) {
+    ctx.ui.notify((error as Error).message, "info");
+    return;
+  }
+  // User-facing check for manually-typed non-self-sufficient minions: the
+  // agent-facing routingTable error read to a human is an instruction nobody
+  // in this path can act on.
+  const missing: string[] = [];
+  if (minion.model === undefined) missing.push("model");
+  if (minion.effort === undefined) missing.push("effort");
+  if (missing.length > 0) {
+    ctx.ui.notify(
+      `Minion "${name}" defines no ${missing.join(" and ")} — direct runs need a minion that pins both. Minions left without model/effort are for the primary agent to classify per run and delegate via run_pi_minion; add them to the minion file to run it here.`,
+      "info"
+    );
+    return;
+  }
+  try {
+    let context: string | undefined;
+    if (minion.inheritContext !== undefined) {
+      const inherited = serializeInheritedContext(
+        minion.inheritContext,
+        entriesFromAgentMessages(ctx.sessionManager.buildSessionProjection().messages)
+      );
+      context = combineInheritedContext(inherited);
+    }
+    const validated = await deps.validateRequest(
+      {
+        task,
+        minion: name,
+        model: "",
+        effort: "",
+        workspace: ctx.cwd,
+        context,
+        ...(context !== undefined ? { contextInherited: true as const } : {})
+      },
+      ctx.cwd,
+      await deps.loadConfig()
+    );
+    const id = await deps.startJob(
+      validated,
+      ctx.cwd,
+      ctx.sessionManager.getSessionId(),
+      ctx.sessionManager.getSessionFile(),
+      (message) => ctx.ui.notify(message, "info"),
+      getJobUI(ctx)
+    );
+    ctx.ui.notify(
+      `Pi minion job ${id} running in the background — its result posts to this transcript when it finishes.`,
+      "info"
+    );
+  } catch (error) {
+    ctx.ui.notify((error as Error).message, "error");
+  }
 }
 
 export default function (pi: ExtensionAPI) {
@@ -109,8 +251,10 @@ export default function (pi: ExtensionAPI) {
   registerTools(pi);
 
   pi.registerCommand("pi-minions", {
-    description: "Browse running pi-minion jobs and open a live detail view.",
-    handler: async (_args, ctx) => openPiMinionsPicker(ctx)
+    description:
+      "With no arguments: browse running pi-minion jobs. With arguments: /pi-minions <name> <task…> — run a named minion (help_pi_minion lists them) directly on a task.",
+    getArgumentCompletions: (prefix) => getPiMinionsArgumentCompletions(prefix),
+    handler: (args, ctx) => handlePiMinionsCommand(args, ctx)
   });
 
   pi.on("session_shutdown", async (event, ctx) => {

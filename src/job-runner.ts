@@ -134,6 +134,7 @@ type MinionMerge = {
   merged: MinionRequest;
   minionName: string;
   minionTools: string[] | undefined;
+  inheritContext: true | number | undefined;
   narrow: boolean;
 };
 
@@ -201,6 +202,7 @@ async function applyMinionRequest(
     },
     minionName: name,
     minionTools: minion.tools,
+    inheritContext: minion.inheritContext,
     // Unresolved model: narrow (conservative — it may run on claude); a known
     // non-claude adapter never consumes allowedTools, so it never narrows.
     narrow: adapter === undefined || adapter.command === "claude"
@@ -326,17 +328,26 @@ export async function validateRequest(
     throw new Error(
       "effort is required — pick the level that fits the task: low for simple, mechanical work; medium for ordinary coding; high for debugging, review, or risky changes (auth, money, data deletion, concurrency)."
     );
-  if (request.context !== undefined) {
-    const remainder = request.context
-      .replace(/no prior context/i, "")
-      .trim();
-    if (/no prior context/i.test(request.context) && remainder.length > 20) {
-      throw new Error(
-        'context combines "no prior context" with other details — that phrase is only for a genuinely fresh task with nothing to restate. Either use exactly "No prior context." and nothing else, or drop the phrase and restate the real prior findings/decisions instead.'
-      );
-    }
-  }
+  // Guard the agent-passed context only: once an inherited transcript is
+  // combined in, the phrase may legitimately appear inside session content
+  // the agent cannot reword. Workflow steps naming an inheriting minion get
+  // no flag (workflows never attach inherited context), so they stay guarded.
+  if (request.contextInherited !== true) assertContextNotMixed(request.context);
+  if (!effective.context?.trim() && merge?.inheritContext === undefined)
+    throw new Error(
+      "context is required unless the named minion's file defines inherit_context — call help_pi_minion"
+    );
   return { ...effective, workspace };
+}
+
+export function assertContextNotMixed(context: string | undefined): void {
+  if (context === undefined) return;
+  const remainder = context.replace(/no prior context/i, "").trim();
+  if (/no prior context/i.test(context) && remainder.length > 20) {
+    throw new Error(
+      'context combines "no prior context" with other details — that phrase is only for a genuinely fresh task with nothing to restate. Either use exactly "No prior context." and nothing else, or drop the phrase and restate the real prior findings/decisions instead.'
+    );
+  }
 }
 
 export async function startJob(

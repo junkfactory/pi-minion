@@ -114,7 +114,7 @@ into a clean `maxTurns reached` cancel.
 - Widget appears on job start, ticks live, clears when the job finishes.
 - Multiple concurrent jobs keep a stable order and get a "+N more" row once
   they exceed the widget's line cap.
-- `/pi-minions` (and the shortcut) list running jobs and open the modal.
+- `/pi-minions` with no arguments (and the shortcut) list running jobs and open the modal.
 - Modal scrolls with arrow keys (shift+↑/↓ to page), closes on Escape, and its border color
   matches the job's own resolved thinking level (not the main session's).
 - A modal left open when its job finishes shows a `finished` marker and

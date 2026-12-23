@@ -305,7 +305,7 @@ const noop = () => {};
 // Every JobUI method is a no-op, so the fake survives JobUI growing new methods.
 const fakeUI = new Proxy({}, { get: () => noop }) as unknown as Parameters<typeof startJob>[5];
 
-const request = (mode: string) => ({ task: `Do a thing MODE:${mode}`, workspace, model: "sonnet", effort: "medium" });
+const request = (mode: string) => ({ task: `Do a thing MODE:${mode}`, workspace, model: "sonnet", effort: "medium", context: "No prior context." });
 // Frames the fake pi child received, in order (one frame per line).
 const stdinFrames = (file: string) =>
   existsSync(join(home, file)) ? readFileSync(join(home, file), "utf8").trim().split("\n") : [];
@@ -329,7 +329,7 @@ describe("validateRequest providers gate", () => {
     timeoutMs: 900_000,
     providers
   });
-  const request = { task: "x", workspace, model: "sonnet", effort: "medium" };
+  const request = { task: "x", workspace, model: "sonnet", effort: "medium", context: "No prior context." };
 
   it("rejects a model whose provider is blocked", () =>
     assert.rejects(
@@ -396,7 +396,7 @@ describe("validateRequest timeoutMs", () => {
     maxBudgetUsd: 5,
     timeoutMs: 900_000
   };
-  const request = { task: "x", workspace, model: "sonnet", effort: "medium" };
+  const request = { task: "x", workspace, model: "sonnet", effort: "medium", context: "No prior context." };
 
   it("rejects zero, a negative value, NaN and Node's setTimeout overflow", async () => {
     for (const timeoutMs of [0, -1, Number.NaN, 2_147_483_648]) {
@@ -420,7 +420,7 @@ describe("validateRequest maxTurns", () => {
     maxBudgetUsd: 5,
     timeoutMs: 900_000
   };
-  const request = { task: "x", workspace, model: "sonnet", effort: "medium" };
+  const request = { task: "x", workspace, model: "sonnet", effort: "medium", context: "No prior context." };
 
   it("rejects zero, a negative value, a cap above the limit, a fraction and NaN", async () => {
     for (const maxTurns of [0, -1, 100_001, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -480,6 +480,22 @@ describe("validateWorkflowSteps timeoutMs preflight", () => {
     }
   });
 
+  it("keeps the no-mixing guard for workflows even with a spoofed contextInherited flag", async () => {
+    await assert.rejects(
+      validateWorkflowSteps(
+        {
+          title: "T",
+          context: "No prior context. But also check src/foo.ts.",
+          contextInherited: true,
+          steps: step()
+        } as any,
+        workspace,
+        config
+      ),
+      /Step "a": context combines "no prior context" with other details/
+    );
+  });
+
   it("accepts valid step and workflow limits", async () => {
     await validateWorkflowSteps(
       { title: "T", context: "No prior context.", steps: step({ timeoutMs: 120_000 }) },
@@ -516,7 +532,7 @@ describe("startJob", () => {
     try {
       const { sessionId, posts } = newSession();
       const id = await startJob(
-        { task: "Do a thing MODE:ok", workspace, model: "", effort: "", minion: "reviewer" },
+        { task: "Do a thing MODE:ok", workspace, model: "", effort: "", minion: "reviewer", context: "No prior context." },
         workspace,
         sessionId,
         undefined,
@@ -759,7 +775,7 @@ describe("startJob", () => {
     try {
       const { sessionId, posts } = newSession();
       const id = await startJob(
-        { task: "Do a thing MODE:wait", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium" },
+        { task: "Do a thing MODE:wait", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context." },
         workspace, sessionId, undefined, noop, fakeUI
       );
       // The fake child blocks on a second stdin line, so the job is provably
@@ -773,7 +789,7 @@ describe("startJob", () => {
       assert.equal(argv[argv.indexOf("--mode") + 1], "rpc");
       assert.ok(!argv.includes("Do a thing MODE:wait"), "the task is not in argv");
       const frames = readFileSync(join(home, "pi-stdin.txt"), "utf8").trim().split("\n");
-      assert.equal(frames[0], promptFrame("Do a thing MODE:wait").trim());
+      assert.equal(frames[0], promptFrame("Do a thing MODE:wait\n\nContext:\nNo prior context.").trim());
       assert.equal(frames[1], steerFrame("also say steered").trim());
       assert.match(posts[0].content, /PI RPC ANSWER/);
     } finally {
@@ -786,7 +802,7 @@ describe("startJob", () => {
     try {
       const { sessionId, posts } = newSession();
       const id = await startJob(
-        { task: "Do a thing MODE:steered", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium" },
+        { task: "Do a thing MODE:steered", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context." },
         workspace, sessionId, undefined, noop, fakeUI
       );
       const stdoutText = () =>
@@ -823,7 +839,7 @@ describe("startJob", () => {
     assert.ok(!argv.includes("Do a thing MODE:eof"), "the task is not in argv");
     assert.deepEqual(JSON.parse(readFileSync(join(home, "stdin.txt"), "utf8").trim()), {
       type: "user",
-      message: { role: "user", content: [{ type: "text", text: "Do a thing MODE:eof" }] },
+      message: { role: "user", content: [{ type: "text", text: "Do a thing MODE:eof\n\nContext:\nNo prior context." }] },
       parent_tool_use_id: null
     });
     assert.match(posts[0].content, /STDIN CLOSED OK/);
@@ -835,7 +851,7 @@ describe("startJob", () => {
       const { sessionId, posts } = newSession();
       const outcomes: Outcome[] = [];
       const id = await startJob(
-        { task: "Do a thing MODE:turns", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", maxTurns: 1 },
+        { task: "Do a thing MODE:turns", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context.", maxTurns: 1 },
         workspace, sessionId, undefined, noop, fakeUI,
         undefined, (o) => outcomes.push(o), { title: "wf › capped", id: "capped", workflowId: "wf" }
       );
@@ -847,7 +863,7 @@ describe("startJob", () => {
       assert.equal(jobMeta.get(id)?.status, "cancelled");
       // Exactly one stop request went out, after the prompt frame.
       const frames = readFileSync(join(home, "pi-stdin.txt"), "utf8").trim().split("\n");
-      assert.equal(frames[0], promptFrame("Do a thing MODE:turns").trim());
+      assert.equal(frames[0], promptFrame("Do a thing MODE:turns\n\nContext:\nNo prior context.").trim());
       assert.equal(frames[1], abortFrame().trim());
       assert.equal(frames.length, 2);
       assert.deepEqual(posts, []);
@@ -886,7 +902,7 @@ describe("startJob", () => {
       assert.match(posts[0].content, /maxTurns=1 reached/);
       const frames = readFileSync(join(home, "stdin.txt"), "utf8").trim().split("\n");
       assert.equal(frames.length, 2, "exactly the prompt frame and one interrupt reached the child");
-      assert.equal(frames[0], userMessageFrame("Do a thing MODE:streamturns").trim());
+      assert.equal(frames[0], userMessageFrame("Do a thing MODE:streamturns\n\nContext:\nNo prior context.").trim());
       assert.equal((JSON.parse(frames[1]) as { subtype?: string }).subtype, "interrupt");
       const stdout = readFileSync(join(JOB_ROOT, id, "stdout.json"), "utf8");
       const completions = stdout.split('"type":"assistant"').length - 1;
@@ -905,7 +921,7 @@ describe("startJob", () => {
     setAdaptersForTest([createFakeAdapter(permissive())]);
     try {
       await assert.rejects(
-        validateRequest({ task: "x", workspace, model: "fake-model", effort: "medium" }, workspace, config),
+        validateRequest({ task: "x", workspace, model: "fake-model", effort: "medium", context: "No prior context." }, workspace, config),
         /maxTurns is not supported for the fake-cli adapter/
       );
     } finally {
@@ -920,7 +936,7 @@ describe("startJob", () => {
     setAdaptersForTest([withTurns]);
     try {
       const request = await validateRequest(
-        { task: "x", workspace, model: "fake-model", effort: "medium" },
+        { task: "x", workspace, model: "fake-model", effort: "medium", context: "No prior context." },
         workspace,
         config
       );
@@ -942,7 +958,7 @@ describe("startJob", () => {
       ) as unknown as Parameters<typeof startJob>[5];
       const { sessionId, posts } = newSession();
       await startJob(
-        { task: `Do a thing MODE:${mode}`, workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", maxTurns },
+        { task: `Do a thing MODE:${mode}`, workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context.", maxTurns },
         workspace, sessionId, undefined, noop, recordingUI
       );
       await waitFor(() => posts.length > 0);
@@ -968,7 +984,7 @@ describe("startJob", () => {
     try {
       const { sessionId, posts } = newSession();
       const id = await startJob(
-        { task: "Do a thing MODE:multi", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium" },
+        { task: "Do a thing MODE:multi", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context." },
         workspace, sessionId, undefined, noop, fakeUI
       );
       await waitFor(() => posts.length > 0);
@@ -990,7 +1006,7 @@ describe("startJob", () => {
       setModelRegistry(fakeModelRegistry([{ id: "crouton-alpha-free", provider: "opencode-go" }]));
       const { sessionId, posts } = newSession();
       const id = await startJob(
-        { task: `Do a thing MODE:${mode}`, workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", maxTurns },
+        { task: `Do a thing MODE:${mode}`, workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context.", maxTurns },
         workspace, sessionId, undefined, noop, fakeUI
       );
       await waitFor(() => posts.length > 0);
@@ -1112,7 +1128,7 @@ describe("startJob", () => {
     try {
       const { sessionId, posts } = newSession();
       const id = await startJob(
-        { task: "Do a thing MODE:multi", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", maxTurns: null },
+        { task: "Do a thing MODE:multi", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context.", maxTurns: null },
         workspace, sessionId, undefined, noop, fakeUI
       );
       await waitFor(() => posts.length > 0);
@@ -1121,7 +1137,7 @@ describe("startJob", () => {
       // A pinned number is just as final: config 1 must not win over 5.
       const { sessionId: session2, posts: posts2 } = newSession();
       const id2 = await startJob(
-        { task: "Do a thing MODE:multi", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", maxTurns: 5 },
+        { task: "Do a thing MODE:multi", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context.", maxTurns: 5 },
         workspace, session2, undefined, noop, fakeUI
       );
       await waitFor(() => posts2.length > 0);
@@ -1139,7 +1155,7 @@ describe("startJob", () => {
       const { sessionId, posts } = newSession();
       const outcomes: Outcome[] = [];
       await startJob(
-        { task: "Do a thing MODE:fail", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium" },
+        { task: "Do a thing MODE:fail", workspace, model: "opencode-go/crouton-alpha-free", effort: "medium", context: "No prior context." },
         workspace, sessionId, undefined, noop, fakeUI,
         undefined, (o) => outcomes.push(o), { title: "wf › pi-fail", id: "pi-fail", workflowId: "wf" }
       );

@@ -19,13 +19,25 @@ import {
   loadConfig,
   readPromptConfigSync
 } from "./config.js";
-import { MINION_DIR, listMinions, type MinionSummary } from "./minions.js";
+import {
+  MINION_DIR,
+  defaultLog,
+  resolveMinion,
+  listMinions,
+  type MinionLog,
+  type MinionSummary
+} from "./minions.js";
+import {
+  combineInheritedContext,
+  entriesFromAgentMessages,
+  serializeInheritedContext
+} from "./session-context.js";
 import { confirmWorkflow } from "./minion.ui.js";
 import { startWorkflowSession } from "./child-session.js";
 import { glyph } from "./glyphs.js";
 import { formatModelEffort, formatStepsModelEffort } from "./model-display.js";
 import { deriveJobTitle } from "./format.js";
-import { startJob, validateRequest } from "./job-runner.js";
+import { assertContextNotMixed, startJob, validateRequest } from "./job-runner.js";
 import {
   clearJobViews,
   getJobUI,
@@ -93,7 +105,7 @@ export const PI_MINION_EXAMPLES = [
 // before invoking run_pi_minion, beyond that tool's own parameter
 // descriptions.
 export const PI_MINION_USAGE_NOTES = [
-  "task must be fully self-contained — each run_pi_minion job is stateless and has no access to this conversation or any prior job's result. Fill `context` on every call — not just retries — with task-relevant evidence, not an entire report; an earlier job id alone is not enough, since a job cannot look it up.",
+  "task must be fully self-contained — each run_pi_minion job is stateless and has no access to this conversation or any prior job's result. Fill `context` on every call — not just retries — with task-relevant evidence, not an entire report; an earlier job id alone is not enough, since a job cannot look it up — unless the named minion shows `inheritContext` in help_pi_minion's minions list, then the transcript is attached for you and `context` is optional extra instructions.",
   "effort is required — cheap model + low effort for simple work, stronger model + higher effort for complex/risky work, and the user's choice wins (see run_pi_minion's effort description); maxBudgetUsd is optional and defaults to the configured maxBudgetUsd; timeoutMs is optional and overrides the config default (help_pi_minion prints that default under `defaults`) — it bounds silence, not total run time: the run stops only after this much with no stdout output at all, so set it per task to the longest silent gap the task can legitimately produce; the config default is a runaway backstop, not a plan.",
   "model must be one of `models` above — already filtered to what's installed on this machine. pi entries are provider-qualified (`provider/id`, e.g. `opencode-go/gpt-6-luna`); claude, agy, and fm entries are bare ids.",
   'If the user names a model vaguely or ambiguously (a brand like "gemini", a partial or outdated id, an old alias), filter `models` above for similar entries, present them to the user, and run only the id they approve — don\'t guess.',
@@ -105,7 +117,7 @@ export const PI_MINION_USAGE_NOTES = [
   "cancel_pi_minion only cancels jobs from this session — another session's id returns not found; if the job id dropped out of context, call list_pi_minions to look it up.",
   "steer_pi_minion sends a message to a still-running job of this session: deliverAs \"steer\" (default) redirects it after the current turn's tool calls, deliverAs \"followUp\" queues the message for when it has no work left. Only running pi and claude jobs accept steering (agy and fm have no channel); a settled or closed job rejects the message — start a follow-up run instead.",
   "maxTurns caps assistant turns per run (1..100000) and is optional: the call's value wins, then the config default (400 in the shipped config), and only with neither is the run unlimited. A capped run ends cancelled with a maxTurns=N reached note; workflow steps can set their own maxTurns, resolved step, then workflow-level, then the config default.",
-  "when a task matches a listed minion's responsibility, pass `minion`: the minion supplies a curated system prompt plus model/effort defaults, and explicit model/effort still win. If the minion's entry in `minions` shows `model: null` or `effort: null`, the file defines none — classify the task against help_pi_minion's `routingTable` and pass the matching value(s) explicitly. With no configured `routingTable`, pick the values yourself; ask the user when unsure.",
+  "when a task matches a listed minion's responsibility, pass `minion`: the minion supplies a curated system prompt plus model/effort defaults, and explicit model/effort still win. If the minion's entry in `minions` shows `model: null` or `effort: null`, the file defines none — classify the task against help_pi_minion's `routingTable` and pass the matching value(s) explicitly. With no configured `routingTable`, pick the values yourself; ask the user when unsure. When the minion's entry shows `inheritContext` in help_pi_minion's minions list, the transcript is attached for you and `context` is optional extra instructions.",
   "The routing table (task responsibility → model family + effort and fallback) is printed as `routingTable` in help_pi_minion's output when one is configured; when it shows *not configured*, choose model + effort yourself and ask the user when unsure. Classify tasks against it instead of looking for it in your prompt."
 ];
 
@@ -131,10 +143,12 @@ export const RUN_PI_MINION_PARAMETERS = Type.Object({
         "Optional: name a specialized minion from help_pi_minion's `minions` list — it supplies a curated system prompt and model/effort defaults; explicit model/effort still win. Names come only from that list; an unknown name fails with the list of valid names attached."
     })
   ),
-  context: Type.String({
-    description:
-      'Required evidence for this task — task-relevant, passed verbatim with file paths, not the entire report; an earlier job id alone is not enough since this job cannot look it up ("No prior context." alone if fresh — never mixed with other details).'
-  }),
+  context: Type.Optional(
+    Type.String({
+      description:
+        'Optional when the named minion\'s entry shows `inheritContext` (help_pi_minion): the minion then auto-attaches the recent conversation transcript per that value — still pass `context` for anything the transcript lacks (new instructions, file paths, findings from prior jobs). Required otherwise: task-relevant evidence, passed verbatim with file paths ("No prior context." alone if fresh — never mixed with other details).'
+    })
+  ),
   maxBudgetUsd: Type.Optional(
     Type.Number({
       description: "Cost ceiling override (USD); defaults to the configured maxBudgetUsd."
@@ -449,6 +463,42 @@ export function buildHelpMinionList(dir: string = MINION_DIR): Promise<MinionSum
   return listMinions(dir);
 }
 
+// Serializes the named minion's inherited context (when its file defines
+// inherit_context) and combines it with any agent-passed context: inherited
+// transcript first, agent context labeled after. Requests with no minion or a
+// minion without the attribute are returned unchanged so validation's context
+// floor applies.
+export async function withInheritedContext<
+  T extends { minion?: string; context?: string; contextInherited?: true }
+>(
+  request: T,
+  sessionManager: { buildSessionProjection(): { messages: unknown[] } },
+  minionDir: string = MINION_DIR,
+  log: MinionLog = defaultLog
+): Promise<T> {
+  // Agent input can carry a spoofed flag (pi's tool-argument validation
+  // coerces but does not strip unknown properties), so the capture layer
+  // starts clean and sets the flag itself only when it actually combines a
+  // transcript. Workflow steps skip this layer entirely and stay guarded.
+  const { contextInherited: _spoofed, ...clean } = request;
+  const name = clean.minion?.trim();
+  if (!name) return clean as T;
+  const minion = await resolveMinion(name, minionDir, log);
+  if (minion.inheritContext === undefined) return clean as T;
+  // Guard the agent-passed context before combining: the no-mixing rule
+  // applies to what the agent wrote, not to transcript content.
+  assertContextNotMixed(clean.context);
+  const inherited = serializeInheritedContext(
+    minion.inheritContext,
+    entriesFromAgentMessages(sessionManager.buildSessionProjection().messages)
+  );
+  return {
+    ...clean,
+    context: combineInheritedContext(inherited, clean.context),
+    contextInherited: true
+  } as T;
+}
+
 // help_pi_minion's usage notes: shared constants, then every REGISTERED
 // adapter's capability lines in registry claim order (claude → agy → pi → fm)
 // — an unregistered adapter contributes nothing — then the user's own
@@ -490,7 +540,7 @@ export function registerTools(pi: ExtensionAPI): void {
     exposure: "deferred",
     label: "Run Pi Minion",
     description:
-      "Run a user-requested task in a background minion process; the result posts to this transcript when it finishes. Each job is stateless — `task`, `model`, `effort` and `context` are required on every call, so prior context is never silently left out.",
+      "Run a user-requested task in a background minion process; the result posts to this transcript when it finishes. Each job is stateless — `task`, `model` and `effort` are required; `context` too unless the named minion shows `inheritContext` (help_pi_minion): the transcript is then attached for you.",
     promptSnippet:
       "Delegate a user-requested task to a background minion process",
     promptGuidelines: [
@@ -518,8 +568,12 @@ export function registerTools(pi: ExtensionAPI): void {
       // Validated here first so a named minion's model/effort defaults are
       // resolved before the job starts (and named in the reply), not only
       // inside startJob's own validation.
-      const validated = await validateRequest(
+      const prepared = await withInheritedContext(
         { ...withMinionDefaults(request), workspace: ctx.cwd },
+        ctx.sessionManager
+      );
+      const validated = await validateRequest(
+        prepared,
         ctx.cwd,
         await loadConfig()
       );
@@ -652,11 +706,11 @@ export function registerTools(pi: ExtensionAPI): void {
     async execute(_toolCallId, { cron, ...rest }, _signal, _onUpdate, ctx) {
       // Validate up front so a bad model/context fails now, not on the first tick.
       const config = await loadConfig();
-      const request = await validateRequest(
+      const captured = await withInheritedContext(
         { ...withMinionDefaults(rest), workspace: ctx.cwd },
-        ctx.cwd,
-        config
+        ctx.sessionManager
       );
+      const request = await validateRequest(captured, ctx.cwd, config);
       const id = randomUUID();
       const title = deriveJobTitle(request.task);
       const sessionId = ctx.sessionManager.getSessionId();
@@ -730,9 +784,7 @@ export function registerTools(pi: ExtensionAPI): void {
         request: pinScheduleRequest(request, config),
         // Raw pre-merge capture so minion-frontmatter edits reach future
         // ticks; only stored when a minion actually applies.
-        rawRequest: rest.minion?.trim()
-          ? { ...withMinionDefaults(rest), workspace: ctx.cwd }
-          : undefined,
+        rawRequest: rest.minion?.trim() ? captured : undefined,
         effort: request.effort,
         cwd: ctx.cwd,
         sessionId,

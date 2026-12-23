@@ -403,6 +403,105 @@ describe("validateRequest minion requests", () => {
     );
   });
 
+  it("rejects a missing or blank context when no inheriting minion is in effect", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-minion-test-"));
+    try {
+      const { context: _context, ...withoutContext } = fakeRequest({ workspace: dir });
+      await assert.rejects(
+        validateRequest(withoutContext as ReturnType<typeof fakeRequest>, dir, fakeConfig()),
+        /context is required unless the named minion's file defines inherit_context — call help_pi_minion/
+      );
+      await assert.rejects(
+        validateRequest(fakeRequest({ workspace: dir, context: "   " }), dir, fakeConfig()),
+        /context is required unless the named minion's file defines inherit_context — call help_pi_minion/
+      );
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  it("rejects an absent context when the named minion does not define inherit_context", async () => {
+    await withMinionDir(
+      { "reviewer.md": minionFile("description: Reviews changes\nmodel: sonnet\neffort: high") },
+      async ({ workspace, minions }) => {
+        await assert.rejects(
+          validateRequest(
+            fakeRequest({ workspace, minion: "reviewer", context: undefined }),
+            workspace,
+            fakeConfig(),
+            minions
+          ),
+          /context is required unless the named minion's file defines inherit_context — call help_pi_minion/
+        );
+      }
+    );
+  });
+
+  it("allows an absent context when the named minion defines inherit_context", async () => {
+    await withMinionDir(
+      {
+        "reviewer.md": minionFile(
+          "description: Reviews changes\nmodel: sonnet\neffort: high\ninherit_context: true"
+        )
+      },
+      async ({ workspace, minions }) => {
+        const result = await validateRequest(
+          fakeRequest({ workspace, minion: "reviewer", context: undefined }),
+          workspace,
+          fakeConfig(),
+          minions
+        );
+        assert.equal(result.context, undefined);
+      }
+    );
+  });
+
+  it("skips the no-mixing guard when the capture layer marked the context as inherited", async () => {
+    await withMinionDir(
+      {
+        "reviewer.md": minionFile(
+          "description: Reviews changes\nmodel: sonnet\neffort: high\ninherit_context: true"
+        )
+      },
+      async ({ workspace, minions }) => {
+        const combined =
+          "Compaction summary of the earlier conversation:\nNo prior context was recorded.\n\nAdditional context from the delegating agent:\nCheck src/foo.ts.";
+        const result = await validateRequest(
+          fakeRequest({ workspace, minion: "reviewer", context: combined, contextInherited: true }),
+          workspace,
+          fakeConfig(),
+          minions
+        );
+        assert.equal(result.context, combined);
+      }
+    );
+  });
+
+  it("keeps the no-mixing guard for a workflow step naming an inheriting minion (no flag)", async () => {
+    await withMinionDir(
+      {
+        "reviewer.md": minionFile(
+          "description: Reviews changes\nmodel: sonnet\neffort: high\ninherit_context: true"
+        )
+      },
+      async ({ workspace, minions }) => {
+        await assert.rejects(
+          validateRequest(
+            fakeRequest({
+              workspace,
+              minion: "reviewer",
+              context: "No prior context. But also check src/foo.ts."
+            }),
+            workspace,
+            fakeConfig(),
+            minions
+          ),
+          /combines "no prior context" with other details/
+        );
+      }
+    );
+  });
+
   it("rejects an unknown minion with the available names", async () => {
     await withMinionDir(
       {

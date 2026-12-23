@@ -72,9 +72,16 @@ describe("listMinions", () => {
           name: "review",
           description: "Reviews changes for correctness and security",
           model: "qwen-flash",
-          effort: "high"
+          effort: "high",
+          inheritContext: null
         },
-        { name: "zebra", description: "Prompt-only minion", model: null, effort: null }
+        {
+          name: "zebra",
+          description: "Prompt-only minion",
+          model: null,
+          effort: null,
+          inheritContext: null
+        }
       ]);
     });
   });
@@ -89,9 +96,35 @@ body
 `;
     await withMinions({ "sonnet.md": content }, async (dir, _logs, log) => {
       assert.deepEqual(await listMinions(dir, log), [
-        { name: "sonnet", description: "Sonnet minion", model: "sonnet", effort: "high" }
+        {
+          name: "sonnet",
+          description: "Sonnet minion",
+          model: "sonnet",
+          effort: "high",
+          inheritContext: null
+        }
       ]);
     });
+  });
+
+  it("surfaces inheritContext from frontmatter as true, a number, or null", async () => {
+    await withMinions(
+      {
+        "full.md": "---\ndescription: d\ninherit_context: true\n---\nbody\n",
+        "recent.md": "---\ndescription: d\ninherit_context: 3\n---\nbody\n",
+        "none.md": "---\ndescription: d\n---\nbody\n"
+      },
+      async (dir, _logs, log) => {
+        assert.deepEqual(
+          (await listMinions(dir, log)).map((m) => [m.name, m.inheritContext]),
+          [
+            ["full", true],
+            ["none", null],
+            ["recent", 3]
+          ]
+        );
+      }
+    );
   });
 
   it("returns an empty list (no error) when the directory is absent", async () => {
@@ -108,7 +141,13 @@ body
       assert.deepEqual(await listMinions(dir, log), []);
       await writeFile(join(dir, "fresh.md"), MINIMAL, "utf8");
       assert.deepEqual(await listMinions(dir, log), [
-        { name: "fresh", description: "Prompt-only minion", model: null, effort: null }
+        {
+          name: "fresh",
+          description: "Prompt-only minion",
+          model: null,
+          effort: null,
+          inheritContext: null
+        }
       ]);
     });
   });
@@ -129,7 +168,13 @@ body
       { ".notes.md.swp": REVIEW, ".gitkeep": "", "fresh.md": MINIMAL },
       async (dir, logs, log) => {
         assert.deepEqual(await listMinions(dir, log), [
-          { name: "fresh", description: "Prompt-only minion", model: null, effort: null }
+          {
+            name: "fresh",
+            description: "Prompt-only minion",
+            model: null,
+            effort: null,
+            inheritContext: null
+          }
         ]);
         assert.equal(logs.length, 0);
       }
@@ -155,6 +200,7 @@ describe("resolveMinion", () => {
         description: "Reviews changes for correctness and security",
         model: "qwen-flash",
         effort: "high",
+        inheritContext: undefined,
         tools: ["Bash", "Glob", "Grep"],
         maxTurns: 100,
         maxBudgetUsd: 2,
@@ -172,6 +218,7 @@ describe("resolveMinion", () => {
         description: "Prompt-only minion",
         model: undefined,
         effort: undefined,
+        inheritContext: undefined,
         tools: undefined,
         maxTurns: undefined,
         maxBudgetUsd: undefined,
@@ -179,6 +226,33 @@ describe("resolveMinion", () => {
         body: "Do the thing."
       });
     });
+  });
+
+  it("parses inherit_context: true as true", async () => {
+    await withMinions(
+      { "full.md": "---\ndescription: d\ninherit_context: true\n---\nbody\n" },
+      async (dir, _logs, log) => {
+        assert.equal((await resolveMinion("full", dir, log)).inheritContext, true);
+      }
+    );
+  });
+
+  it("parses inherit_context: 3 as the number 3", async () => {
+    await withMinions(
+      { "recent.md": "---\ndescription: d\ninherit_context: 3\n---\nbody\n" },
+      async (dir, _logs, log) => {
+        assert.equal((await resolveMinion("recent", dir, log)).inheritContext, 3);
+      }
+    );
+  });
+
+  it("treats inherit_context: false as undefined", async () => {
+    await withMinions(
+      { "none.md": "---\ndescription: d\ninherit_context: false\n---\nbody\n" },
+      async (dir, _logs, log) => {
+        assert.equal((await resolveMinion("none", dir, log)).inheritContext, undefined);
+      }
+    );
   });
 
   it("normalizes a comma-separated tools string to a trimmed string array", async () => {
@@ -446,7 +520,12 @@ describe("invalid minion files", () => {
     ["non-positive maxBudgetUsd", "---\ndescription: d\nmaxBudgetUsd: 0\n---\nbody\n", /maxBudgetUsd/],
     ["string maxBudgetUsd", "---\ndescription: d\nmaxBudgetUsd: '2'\n---\nbody\n", /maxBudgetUsd/],
     ["timeoutMs above Node's setTimeout limit", "---\ndescription: d\ntimeoutMs: 2147483648\n---\nbody\n", /timeoutMs/],
-    ["negative timeoutMs", "---\ndescription: d\ntimeoutMs: -1\n---\nbody\n", /timeoutMs/]
+    ["negative timeoutMs", "---\ndescription: d\ntimeoutMs: -1\n---\nbody\n", /timeoutMs/],
+    ["zero inherit_context", "---\ndescription: d\ninherit_context: 0\n---\nbody\n", /inherit_context/],
+    ["negative inherit_context", "---\ndescription: d\ninherit_context: -1\n---\nbody\n", /inherit_context/],
+    ["fractional inherit_context", "---\ndescription: d\ninherit_context: 1.5\n---\nbody\n", /inherit_context/],
+    ["string inherit_context", "---\ndescription: d\ninherit_context: '3'\n---\nbody\n", /inherit_context/],
+    ["word inherit_context", "---\ndescription: d\ninherit_context: 'yes'\n---\nbody\n", /inherit_context/]
   ];
 
   for (const [label, content, reason] of cases) {

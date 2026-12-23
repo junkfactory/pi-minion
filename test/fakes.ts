@@ -18,6 +18,7 @@ export function fakeRequest(overrides: Partial<MinionRequest> = {}): MinionReque
     workspace: "/tmp/workspace",
     model: "sonnet",
     effort: "medium",
+    context: "No prior context.",
     ...overrides
   };
 }

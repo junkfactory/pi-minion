@@ -81,6 +81,13 @@ export type MinionRequest = {
   // defaultEffort, so the caller always picks the level that fits the task.
   effort: string;
   context?: string;
+  // Set (true) only by the internal capture layer (withInheritedContext, the
+  // /pi-minions command) when `context` holds a combined inherited transcript.
+  // validateRequest uses it to skip the fresh-task-phrase no-mixing guard —
+  // the guard applies to what the agent wrote, not to transcript content. A
+  // workflow step naming an inheriting minion does NOT get the flag (workflows
+  // never attach inherited context), so its context stays guarded.
+  contextInherited?: true;
   maxBudgetUsd?: number;
   // Idle limit for this run in milliseconds: the run is stopped only after it
   // has produced no stdout output for this long (an idle backstop, not a

@@ -54,7 +54,7 @@ model vaguely, surface similar ids from that list for them to approve.
 
 ### Delegate a task
 
-**`run_pi_minion(task, model, effort, context, maxBudgetUsd?, timeoutMs?,
+**`run_pi_minion(task, model, effort, context?, maxBudgetUsd?, timeoutMs?,
 maxTurns?, minion?)`** — spawn a background job. The adapter that owns the requested
 model runs it (`pi`, `claude`, `agy`, or `fm`, per the model registry), as a
 child process, and the call returns a job ID immediately, so your session
@@ -65,7 +65,11 @@ message plus a collapsible `pi-minion-display` entry.
   find pi-minion job IDs fed to a *different* extension's subagent tools
   (`get_subagent_result`, `Agent`, `steer_subagent`), see
   [TROUBLESHOOTING.md](./TROUBLESHOOTING.md).
-- Jobs are stateless, so `context` is required on every call: restate the
+- Jobs are stateless, so `context` is required on every call unless the named
+  minion's file sets `inherit_context` to `true` or a positive whole number:
+  then the recent session transcript is attached automatically and `context`
+  is optional extra instructions (new instructions, file paths, findings from
+  prior jobs). Otherwise restate the
   prior findings/decisions this task depends on verbatim, or pass exactly
   `"No prior context."` — mixing the escape hatch with other details is
   rejected.
@@ -119,7 +123,7 @@ follow-up run instead of steering a finished job.
 
 ### Schedule jobs
 
-**`schedule_pi_minion(task, model, effort, context, maxBudgetUsd?, timeoutMs?,
+**`schedule_pi_minion(task, model, effort, context?, maxBudgetUsd?, timeoutMs?,
 maxTurns?, minion?, cron)`** — run the same request on a cron schedule (local time, 5 or 6 fields, via
 [croner](https://github.com/hexagon/croner)).
 
@@ -265,34 +269,72 @@ timeoutMs: 600000
 You are a code review specialist. Report real bugs, not style nits.
 ```
 
-| Frontmatter    | Required | Type / range                         | Meaning                                                                                                    |
-|:---------------|:---------|:-------------------------------------|:-----------------------------------------------------------------------------------------------------------|
-| `description`  | yes      | non-empty string                     | One line shown in `help_pi_minion`'s `minions` list                                                        |
-| `model`        | no       | non-empty string                     | Default model: a family alias or concrete CLI id, passed verbatim to the CLI (each CLI resolves its own).  |
-| `effort`       | no       | non-empty string                     | Default effort, same levels as the `effort` tool param.                                                    |
-| `tools`        | no       | string array or comma-separated text | Narrows the claude adapter's `--allowedTools` (see below).                                                 |
-| `maxTurns`     | no       | whole number 1..100000               | Default turn cap.                                                                                          |
-| `maxBudgetUsd` | no       | positive number                      | Default cost ceiling (for adapters that enforce one).                                                      |
-| `timeoutMs`    | no       | positive number ≤ 2147483647         | Default idle timeout.                                                                                      |
+| Frontmatter       | Required | Type / range                         | Meaning                                                                                                    |
+|:------------------|:---------|:-------------------------------------|:-----------------------------------------------------------------------------------------------------------|
+| `description`     | yes      | non-empty string                     | One line shown in `help_pi_minion`'s `minions` list                                                        |
+| `model`           | no       | non-empty string                     | Default model: a family alias or concrete CLI id, passed verbatim to the CLI (each CLI resolves its own).  |
+| `effort`          | no       | non-empty string                     | Default effort, same levels as the `effort` tool param.                                                    |
+| `tools`           | no       | string array or comma-separated text | Narrows the claude adapter's `--allowedTools` (see below).                                                 |
+| `maxTurns`        | no       | whole number 1..100000               | Default turn cap.                                                                                          |
+| `maxBudgetUsd`    | no       | positive number                      | Default cost ceiling (for adapters that enforce one).                                                      |
+| `timeoutMs`       | no       | positive number ≤ 2147483647         | Default idle timeout.                                                                                      |
+| `inherit_context` | no       | `true`, `false`, or positive integer | Attach the session transcript to standalone runs; absent/`false` = none. See below.                        |
+
+Pin both `model` and `effort` to make the minion directly runnable via
+`/pi-minions`: the command's autocomplete lists it plain. Leaving either unset
+makes it an *agent-lane* minion — the primary agent classifies the task per
+run against the routing table and delegates it via `run_pi_minion`; the
+command lists it as `<name> (agent-lane only)` and refuses to spawn it, with
+a hint naming the gap.
 
 Keys beyond this table are ignored. An invalid file — bad YAML, missing or
-blank `description`, empty body, wrong type, or a non-kebab-case filename — is
-skipped with a `minion_invalid` lifecycle-log line, so one broken file never
-hides the rest. The directory is rescanned on every request (no cache): an
-edit applies to the next run you start, and to an existing schedule's next
-tick — a schedule with `minion` replays the raw pre-merge request, so
-frontmatter `model`/`effort`/limit edits reach the next tick (values you
-passed explicitly stay pinned). For minion schedules, the config defaults for
+blank `description`, empty body, wrong type, an invalid `inherit_context`
+value, or a non-kebab-case filename — is skipped with a `minion_invalid`
+lifecycle-log line, so one broken file never hides the rest. The directory is
+rescanned on every request (no cache): an edit applies to the next run you
+start, and to an existing schedule's next tick — a schedule with `minion`
+replays the raw pre-merge request, so frontmatter `model`/`effort`/limit edits
+reach the next tick (values you passed explicitly stay pinned), while its
+inherited context snapshot is frozen at creation (see `inherit_context`
+below). For minion schedules, the config defaults for
 `timeoutMs`/`maxTurns` are also re-read each tick (frontmatter beats config;
 explicit values stay pinned). Deleting the minion file makes the next tick
 fail to start with an instructive error.
 
+`inherit_context` applies to standalone runs (`run_pi_minion`,
+`schedule_pi_minion`, and `/pi-minions <name> <task…>`); workflow steps and
+workflow schedules always use their required workflow-level `context` and do
+not inherit.
+
+- `true` attaches the full active session context with compaction applied:
+  the compaction summary, user messages, assistant text and tool calls, and
+  tool results; system messages are skipped.
+- A positive whole number `N` attaches the compaction summary (always, when
+  present) plus the last N user messages, each with the agent turn that
+  follows.
+- Absent or `false` means no inheritance, so `context` stays required. An
+  invalid value (zero, negative, non-integer, or a string) rejects the whole
+  file through the usual `minion_invalid` warn-and-skip path.
+- An empty session serializes to exactly `"No prior context."`.
+- Tool results are capped at a 2 KiB head, with a trailing `[... truncated]`
+  marker. The whole inherited context is capped at 512 KiB: an over-cap value
+  keeps a 384 KiB head and 128 KiB tail joined by a bracketed
+  `[... <N> bytes omitted ...]` notice.
+- Inherited context comes first. When the delegating agent also passes
+  `context`, it is appended under `Additional context from the delegating
+  agent:`; when the session yields `"No prior context."`, the agent context is
+  used alone (and with neither, the result is `"No prior context."`).
+- On `schedule_pi_minion`, the inherited transcript is serialized once at
+  capture time and frozen; every tick replays that same captured context.
+
 - Pass `minion` on `run_pi_minion`, `schedule_pi_minion`, or a workflow step.
   With a minion, `model`/`effort` may be omitted only when the file supplies
   them. `help_pi_minion` lists the available minions as
-  `minions: [{name, description, model, effort}]`, where each value is the
-  file's frontmatter default or `null` when the file defines none — a `null`
-  means the caller must pass that field. `help_pi_minion`'s `routingTable`
+  `minions: [{name, description, model, effort, inheritContext}]`:
+  `model`/`effort` are the file's frontmatter default or `null` when the file
+  defines none (a `null` means the caller must pass that field), and
+  `inheritContext` is `true`, the configured number, or `null` when the file
+  defines no inheritance. `help_pi_minion`'s `routingTable`
   (responsibility → model family + effort) comes from your override
   file only — there is no bundled default routing table — so when it is
   configured, pick the value by matching the task against it; when it shows
@@ -326,12 +368,41 @@ fail to start with an instructive error.
   (`minion <name>`) in the confirm dialog, and in the plan/picker rows when no
   model is set. Minion files are never modified by pi-minion.
 
+### Run a named minion directly
+
+`/pi-minions <name> <task…>` runs the named specialized minion as a background
+job without going through the primary agent. The first token is the minion
+name; the rest of the line is the task and is required. The minion's file must
+enable `inherit_context` (`true` or a positive whole number): the command
+passes no `context`, so a minion without it is rejected by validation (the
+context-required error is shown as a notification).
+
+With no arguments (or whitespace only), `/pi-minions` keeps opening the job
+browser; the keyboard shortcut always opens the browser.
+
+- The first token autocompletes minion names from the live minion directory,
+  filtered by prefix. Minions whose file does not pin both `model` and
+  `effort` are tagged `(agent-lane only)` — the primary agent classifies those
+  per run via `run_pi_minion`; typing such a name manually shows a hint
+  instead of spawning a job.
+- A missing task shows the usage line and spawns nothing; the names in it are
+  tagged the same way. An unknown name shows the valid names.
+- If the minion enables `inherit_context`, its transcript is attached exactly
+  as on `run_pi_minion` (inherited context only; the command passes no agent
+  `context`).
+- Validation or spawn errors are shown as error notifications. A spawned job
+  reports its job id and posts its result to the transcript like any other
+  job.
+
 ### In the UI
 
 **`/pi-minions` command (default key `alt+j`, see `shortcut` in
-`pi-minion.json`)** — opens a picker over currently running jobs (including
-runs started by a schedule), then a scrollable detail modal with the job's
-full streamed output. Models display as `<provider>/<model id> (<effort>)`,
+`pi-minion.json`)** — with no arguments opens a picker over currently running
+jobs (including runs started by a schedule), then a scrollable detail modal
+with the job's full streamed output. With `<name> <task…>` it runs the named
+minion directly instead (see
+[Run a named minion directly](#run-a-named-minion-directly)). The keyboard
+shortcut always opens the picker. Models display as `<provider>/<model id> (<effort>)`,
 omitting the effort parenthetical when unknown; before a run resolves its
 model, the provider falls back to the adapter command, and a minion schedule
 that has not run yet drops its model segment entirely. This session's schedules

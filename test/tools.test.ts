@@ -26,9 +26,10 @@ import {
   SCHEDULE_PI_MINION_WORKFLOW_PARAMETERS,
   STEER_PI_MINION_PARAMETERS,
   pinScheduleRequest,
-  registerTools
+  registerTools,
+  withInheritedContext
 } from "../src/tools.js";
-import { resolveMaxTurns } from "../src/job-runner.js";
+import { resolveMaxTurns, validateRequest } from "../src/job-runner.js";
 import { jobMeta } from "../src/job-store.js";
 import { schedules } from "../src/schedule-store.js";
 
@@ -248,9 +249,15 @@ describe("RUN_PI_MINION_PARAMETERS", () => {
     return { task: "Explore the repo", model: "sonnet", effort: "medium", context: "No prior context.", ...overrides };
   }
 
-  it("rejects a call that omits context", () => {
+  it("accepts a call that omits context (optional when a minion inherits it)", () => {
     const { context, ...withoutContext } = baseArgs();
-    assert.equal(Check(RUN_PI_MINION_PARAMETERS, withoutContext), false);
+    assert.equal(Check(RUN_PI_MINION_PARAMETERS, withoutContext), true);
+  });
+
+  it("describes context as optional when the named minion inherits it", () => {
+    const description = descriptionOf(RUN_PI_MINION_PARAMETERS, "context");
+    assert.match(description, /Optional when the named minion's entry shows `inheritContext`/);
+    assert.match(description, /Required otherwise/);
   });
 
   it("accepts a call that states there is no prior context", () => {
@@ -434,7 +441,7 @@ describe("parameter schema shape", () => {
       "timeoutMs"
     ]);
     // model/effort moved to optional so a named minion can supply them.
-    assert.deepEqual(required(RUN_PI_MINION_PARAMETERS), ["context", "task"]);
+    assert.deepEqual(required(RUN_PI_MINION_PARAMETERS), ["task"]);
   });
 
   it("pins the workflow schema properties and required fields", () => {
@@ -482,7 +489,7 @@ describe("parameter schema shape", () => {
       "task",
       "timeoutMs"
     ]);
-    assert.deepEqual(required(SCHEDULE_PI_MINION_PARAMETERS), ["context", "cron", "task"]);
+    assert.deepEqual(required(SCHEDULE_PI_MINION_PARAMETERS), ["cron", "task"]);
     assert.deepEqual(keys(SCHEDULE_PI_MINION_WORKFLOW_PARAMETERS), [
       "context",
       "cron",
@@ -536,6 +543,204 @@ describe("minion param", () => {
     assert.ok(note, "PI_MINION_USAGE_NOTES carries the minion usage note");
     assert.match(note!, /shows .model: null. or .effort: null./);
     assert.match(note!, /classify the task against help_pi_minion's .routingTable. and pass/);
+    assert.match(note!, /inheritContext/);
+    const contextNote = PI_MINION_USAGE_NOTES.find((line) => line.includes("Fill `context`"));
+    assert.ok(contextNote, "PI_MINION_USAGE_NOTES carries the context usage note");
+    assert.match(contextNote!, /inheritContext/);
+    assert.match(contextNote!, /`context` is optional extra instructions/);
+  });
+});
+
+describe("withInheritedContext", () => {
+  const entries = [
+    { type: "message", message: { role: "user", content: "Review this change" } },
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: "On it." }] } }
+  ];
+  const transcript = "User:\nReview this change\n\nAssistant:\nOn it.";
+  const sessionManager = {
+    buildSessionProjection: () => ({ messages: entries.map((entry) => entry.message) })
+  };
+  const log = () => {};
+
+  async function withMinionFiles(files: Record<string, string>, run: (dir: string) => Promise<void>) {
+    const dir = await mkdtemp(join(tmpdir(), "pi-minion-inherit-"));
+    try {
+      for (const [name, content] of Object.entries(files)) {
+        await writeFile(join(dir, name), content, "utf8");
+      }
+      await run(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("serializes the inherited transcript when the agent omits context", async () => {
+    await withMinionFiles(
+      { "reviewer.md": "---\ndescription: Reviews\nmodel: sonnet\neffort: high\ninherit_context: true\n---\nReview.\n" },
+      async (dir) => {
+        const request: { task: string; minion?: string; context?: string } = { task: "t", minion: "reviewer" };
+        const result = await withInheritedContext(request, sessionManager, dir, log);
+        assert.equal(result.context, transcript);
+        assert.equal((result as { contextInherited?: boolean }).contextInherited, true);
+      }
+    );
+  });
+
+  it("combines the inherited transcript before labeled agent context", async () => {
+    await withMinionFiles(
+      { "reviewer.md": "---\ndescription: Reviews\nmodel: sonnet\neffort: high\ninherit_context: true\n---\nReview.\n" },
+      async (dir) => {
+        const result = await withInheritedContext(
+          { task: "t", minion: "reviewer", context: "Check the auth path too." },
+          sessionManager,
+          dir,
+          log
+        );
+        assert.equal(
+          result.context,
+          `${transcript}\n\nAdditional context from the delegating agent:\nCheck the auth path too.`
+        );
+      }
+    );
+  });
+
+  it("rejects agent context that mixes the fresh-task phrase with details, before combining", async () => {
+    await withMinionFiles(
+      { "reviewer.md": "---\ndescription: Reviews\nmodel: sonnet\neffort: high\ninherit_context: true\n---\nReview.\n" },
+      async (dir) => {
+        await assert.rejects(
+          withInheritedContext(
+            { task: "t", minion: "reviewer", context: "No prior context. But also check src/foo.ts." },
+            sessionManager,
+            dir,
+            log
+          ),
+          /context combines "no prior context" with other details/
+        );
+      }
+    );
+  });
+
+  it("strips a spoofed contextInherited flag from agent input", async () => {
+    await withMinionFiles(
+      { "reviewer.md": "---\ndescription: Reviews\nmodel: sonnet\neffort: high\ninherit_context: true\n---\nReview.\n" },
+      async (dir) => {
+        await assert.rejects(
+          withInheritedContext(
+            {
+              task: "t",
+              minion: "reviewer",
+              context: "No prior context. But also check src/foo.ts.",
+              contextInherited: true
+            },
+            sessionManager,
+            dir,
+            log
+          ),
+          /context combines "no prior context" with other details/
+        );
+      }
+    );
+    await withMinionFiles(
+      { "plain.md": "---\ndescription: Plain\nmodel: sonnet\neffort: high\n---\nPlain.\n" },
+      async (dir) => {
+        const result = await withInheritedContext(
+          { task: "t", minion: "plain", context: "Check src/foo.ts.", contextInherited: true },
+          sessionManager,
+          dir,
+          log
+        );
+        assert.equal((result as { contextInherited?: boolean }).contextInherited, undefined);
+      }
+    );
+  });
+
+  it("leaves requests without a minion or without inherit_context unchanged", async () => {
+    await withMinionFiles(
+      { "plain.md": "---\ndescription: Plain\nmodel: sonnet\neffort: high\n---\nPlain.\n" },
+      async (dir) => {
+        const noMinion: { task: string; minion?: string; context?: string } = { task: "t" };
+        assert.deepEqual(await withInheritedContext(noMinion, sessionManager, dir, log), noMinion);
+        const plain: { task: string; minion?: string; context?: string } = { task: "t", minion: "plain" };
+        assert.deepEqual(await withInheritedContext(plain, sessionManager, dir, log), plain);
+      }
+    );
+  });
+
+  it("passes the floor for an inheriting minion and throws for a non-inheriting one without context", async () => {
+    setAdaptersForTest([createFakeAdapter(fakeConfig())]);
+    try {
+      await withMinionFiles(
+        {
+          "inheriting.md":
+            "---\ndescription: Inherits\nmodel: sonnet\neffort: high\ninherit_context: true\n---\nInherit.\n",
+          "plain.md": "---\ndescription: Plain\nmodel: sonnet\neffort: high\n---\nPlain.\n"
+        },
+        async (dir) => {
+          const inherited = await withInheritedContext(
+            { task: "t", model: "", effort: "", minion: "inheriting", workspace: dir },
+            sessionManager,
+            dir,
+            log
+          );
+          const validated = await validateRequest(inherited, dir, fakeConfig(), dir);
+          assert.equal(validated.context, transcript);
+          const plain = await withInheritedContext(
+            { task: "t", model: "", effort: "", minion: "plain", workspace: dir },
+            sessionManager,
+            dir,
+            log
+          );
+          await assert.rejects(
+            validateRequest(plain, dir, fakeConfig(), dir),
+            /context is required unless the named minion's file defines inherit_context — call help_pi_minion/
+          );
+        }
+      );
+    } finally {
+      setAdaptersForTest();
+    }
+  });
+
+  it("captures the combined context once and keeps it frozen on schedule replay", async () => {
+    setAdaptersForTest([createFakeAdapter(fakeConfig())]);
+    try {
+      await withMinionFiles(
+        {
+          "reviewer.md":
+            "---\ndescription: Reviews\nmodel: sonnet\neffort: high\ninherit_context: 1\n---\nReview.\n"
+        },
+        async (dir) => {
+          const captured = await withInheritedContext(
+            {
+              task: "t",
+              model: "",
+              effort: "",
+              minion: "reviewer",
+              context: "Agent note.",
+              workspace: dir
+            },
+            sessionManager,
+            dir,
+            log
+          );
+          const combined = `${transcript}\n\nAdditional context from the delegating agent:\nAgent note.`;
+          assert.equal(captured.context, combined);
+          const validated = await validateRequest(captured, dir, fakeConfig(), dir);
+          const pinned = pinScheduleRequest(validated, { timeoutMs: 1_000, maxTurns: 3 });
+          assert.equal(pinned.context, combined);
+          const replayed = await validateRequest(
+            { ...captured, task: `${captured.task}\n\nreplayed` },
+            dir,
+            fakeConfig(),
+            dir
+          );
+          assert.equal(replayed.context, combined);
+        }
+      );
+    } finally {
+      setAdaptersForTest();
+    }
   });
 });
 
@@ -553,7 +758,8 @@ describe("buildHelpMinionList", () => {
           name: "code-reviewer",
           description: "Reviews changes for correctness",
           model: null,
-          effort: null
+          effort: null,
+          inheritContext: null
         }
       ]);
       // Prompt-only fixture above pins the null case; a minion that defines
@@ -567,13 +773,15 @@ describe("buildHelpMinionList", () => {
         name: "code-reviewer",
         description: "Reviews changes for correctness",
         model: null,
-        effort: null
+        effort: null,
+        inheritContext: null
       });
       assert.deepEqual(listed[1], {
         name: "implementer",
         description: "Implements changes",
         model: "sonnet",
-        effort: "medium"
+        effort: "medium",
+        inheritContext: null
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
