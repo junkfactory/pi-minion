@@ -13,7 +13,14 @@ import {
   type WorkflowConfirmResult,
   type JobStatusUpdate, type WorkflowWidgetStatus } from "../src/minion.ui.js";
 import { Viewport } from "../src/modal-shell.js";
-import { fakeCtx, fakeTheme, fakeTui, type WidgetFactory } from "./fakes.js";
+import { setAdaptersForTest } from "../src/adapters/registry.js";
+import { createClaudeAdapter } from "../src/adapters/claude.js";
+import { createPiAdapter, setModelRegistry } from "../src/adapters/pi.js";
+import { fakeConfig, fakeCtx, fakeModelRegistry, fakeTheme, fakeTui, type WidgetFactory } from "./fakes.js";
+
+const permissive = fakeConfig({ models: { allowed: [], blocked: [] } });
+setModelRegistry(fakeModelRegistry([{ id: "gpt-6-luna", provider: "opencode-go" }]));
+setAdaptersForTest([createClaudeAdapter(permissive), createPiAdapter(permissive)]);
 
 function job(overrides: Partial<JobStatusUpdate> = {}): JobStatusUpdate {
   return {
@@ -39,7 +46,7 @@ describe("widget", () => {
     assert.match(root!, /^π minions · 1 job$/);
     assert.equal(lines.length, 2);
     assert.match(lines[0], /Explore the repo/);
-    assert.match(lines[0], /\(sonnet\/medium\)/);
+    assert.match(lines[0], /claude\/sonnet \(medium\)/);
     assert.match(lines[0], /5s/);
     assert.match(lines[1], /Reading files/);
   });
@@ -164,9 +171,9 @@ describe("workflow widget", () => {
     // The claimed step job isn't counted as a standalone job.
     assert.match(root!, /^π minions · 1 job · 1 workflow$/);
     assert.match(lines[0]!, /^├─ ⇉ Review MR · stage 2\/2 · 1\/5 done · 3s/);
-    assert.match(lines[1]!, /^│ {2}├─ ✓ bugs \(sonnet\/medium\)/);
+    assert.match(lines[1]!, /^│ {2}├─ ✓ bugs claude\/sonnet \(medium\)/);
     assert.match(lines[2]!, /✗ perf/);
-    assert.match(lines[3]!, /^│ {2}├─ \S+ verify \(luna\/low\).* · Reading auth\.ts/);
+    assert.match(lines[3]!, /^│ {2}├─ \S+ verify pi\/luna \(low\).* · Reading auth\.ts/);
     assert.match(lines[4]!, /○ report/);
     assert.match(lines[5]!, /^│ {2}└─ – extra/);
     assert.match(lines[6]!, /^└─ \S+ Explore codebase/);
@@ -187,20 +194,20 @@ describe("workflow widget", () => {
 
     const [, ...lines] = state.widgetFactory!(fakeTui(), fakeTheme()).render(120);
 
-    assert.match(lines[1]!, /✓ bugs \(sonnet\/medium\) · \S+.* · 12s$/);
+    assert.match(lines[1]!, /✓ bugs claude\/sonnet \(medium\) · \S+.* · 12s$/);
     assert.match(lines[1]!, /2\.0K/);
-    assert.match(lines[4]!, /○ report \(luna\/low\)$/);
+    assert.match(lines[4]!, /○ report pi\/luna \(low\)$/);
   });
 
   it("shows the running job's resolved model id on its row, with the step's effort", () => {
     const { ctx, state } = fakeCtx();
     const jobUI = createJobUI(ctx as any);
-    jobUI.setJob("job1", job({ title: "Verify", model: "gpt-6-luna", effort: "medium" }));
+    jobUI.setJob("job1", job({ title: "Verify", model: "luna", resolvedModel: "gpt-6-luna", effort: "medium" }));
     jobUI.setWorkflow("wf", workflow());
 
     const [, ...lines] = state.widgetFactory!(fakeTui(), fakeTheme()).render(100);
 
-    assert.match(lines[3]!, /verify \(gpt-6-luna\/low\)/);
+    assert.match(lines[3]!, /verify opencode-go\/gpt-6-luna \(low\)/);
   });
 
   it("prefixes a named minion's step row with <minion>: <id> and keeps the live preview", () => {
@@ -213,7 +220,7 @@ describe("workflow widget", () => {
 
     const [, ...lines] = state.widgetFactory!(fakeTui(), fakeTheme()).render(100);
 
-    assert.match(lines[3]!, /├─ \S+ reviewer: verify \(luna\/low\).* · Reading auth\.ts/);
+    assert.match(lines[3]!, /├─ \S+ reviewer: verify pi\/luna \(low\).* · Reading auth\.ts/);
   });
 
   it("renders a minion-less step row with the bare id after the marker", () => {
@@ -223,7 +230,7 @@ describe("workflow widget", () => {
 
     const [, ...lines] = state.widgetFactory!(fakeTui(), fakeTheme()).render(100);
 
-    assert.match(lines[1]!, /├─ ✓ bugs \(sonnet\/medium\)/);
+    assert.match(lines[1]!, /├─ ✓ bugs claude\/sonnet \(medium\)/);
     assert.doesNotMatch(lines[1]!, /✓ [^ ]+: bugs/);
   });
 
@@ -327,7 +334,7 @@ describe("turn counter", () => {
     };
     jobUI.setWorkflow("wf", wf);
     const [, , finishedRow, liveRow] = state.widgetFactory!(fakeTui(), fakeTheme()).render(160);
-    assert.match(liveRow!, /verify \(luna\/low\).* · 3\/20 turns/);
+    assert.match(liveRow!, /verify pi\/luna \(low\).* · 3\/20 turns/);
     assert.match(finishedRow!, /bugs .* · 4 turns/);
   });
 
@@ -424,7 +431,7 @@ describe("pick()", () => {
     state.selectReturn = "⏱ Nightly - haiku · next 09:00";
     const picked = await jobUI.pick([{ id: "sched1", label: "⏱ Nightly - haiku · next 09:00" }]);
 
-    assert.deepEqual(state.selectOptions, ["Running - sonnet", "⏱ Nightly - haiku · next 09:00"]);
+    assert.deepEqual(state.selectOptions, ["Running - claude/sonnet (medium)", "⏱ Nightly - haiku · next 09:00"]);
     assert.equal(picked, "sched1");
   });
 
@@ -440,7 +447,7 @@ describe("pick()", () => {
       { id: "job1", label: "  › a - haiku" }
     ]);
 
-    assert.deepEqual(state.selectOptions, ["Standalone - sonnet", "⛓ Flow", "  › a - haiku"]);
+    assert.deepEqual(state.selectOptions, ["Standalone - claude/sonnet (medium)", "⛓ Flow", "  › a - haiku"]);
     assert.equal(picked, "job1");
   });
 
@@ -461,10 +468,10 @@ describe("pick()", () => {
     jobUI.setJob("dupA", job({ title: "Same Title" }));
     jobUI.setJob("dupB", job({ title: "Same Title" }));
 
-    state.selectReturn = "Same Title - sonnet #2";
+    state.selectReturn = "Same Title - claude/sonnet (medium) #2";
     const picked = await jobUI.pick();
 
-    assert.deepEqual(state.selectOptions, ["Same Title - sonnet", "Same Title - sonnet #2"]);
+    assert.deepEqual(state.selectOptions, ["Same Title - claude/sonnet (medium)", "Same Title - claude/sonnet (medium) #2"]);
     assert.equal(picked, "dupB");
   });
 
@@ -473,7 +480,7 @@ describe("pick()", () => {
     const jobUI = createJobUI(ctx as any);
     jobUI.setJob("only", job({ title: "Unique" }));
 
-    state.selectReturn = "Unique - sonnet";
+    state.selectReturn = "Unique - claude/sonnet (medium)";
     const picked = await jobUI.pick();
 
     assert.equal(picked, "only");
@@ -544,7 +551,7 @@ describe("modal", () => {
     assert.ok(lines[headerIndex + 1]!.trimEnd().endsWith("┤"), "expected the divider to close with ┤");
   });
 
-  it("shows the resolved thinking level in the header, right-aligned alongside the model", () => {
+  it("shows the formatted model and effort in the header, right-aligned alongside the title", () => {
     const { ctx, state } = fakeCtx();
     const jobUI = createJobUI(ctx as any);
     jobUI.openModal("modalJob", { title: "Modal Job", model: "opus", prompt: "",
@@ -555,9 +562,10 @@ describe("modal", () => {
     };
     const headerLine = component.render(60).find((l) => l.includes("Modal Job"));
 
-    assert.match(headerLine!, /thinking: high/);
-    // model comes before the thinking badge, both right of the title.
-    assert.ok(headerLine!.indexOf("opus") < headerLine!.indexOf("thinking: high"));
+    assert.match(headerLine!, /claude\/opus \(high\)/);
+    assert.ok(!/thinking:|off/.test(headerLine!));
+    const titleIndex = headerLine!.indexOf("Modal Job");
+    assert.ok(titleIndex < headerLine!.indexOf("claude/opus"));
   });
 
   it("colors the border by the minion job's own resolved effort, defaulting to off when unset", () => {

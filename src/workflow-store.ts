@@ -15,6 +15,7 @@ import { glyph } from "./glyphs.js";
 import type { WorkflowSession } from "./child-session.js";
 import { jobMeta } from "./job-store.js";
 import { formatNextRun } from "./schedule-store.js";
+import { formatModelEffort, formatStepModelLabel } from "./model-display.js";
 
 export const MAX_WORKFLOW_STEPS = 10;
 export const MAX_PARALLEL_STEPS = 4;
@@ -440,12 +441,15 @@ export function formatWorkflowPlan(wf: Pick<MinionWorkflow, "title" | "context" 
     "",
     `Context: ${wf.context}`,
     "",
-    ...wf.steps.flatMap((step) => [
-      `## ${step.id} (${step.model || `minion ${step.minion}`}/${step.effort || "minion default"})${step.dependsOn.length ? ` after ${step.dependsOn.join(", ")}` : ""}`,
-      "",
-      step.task,
-      ""
-    ])
+    ...wf.steps.flatMap((step) => {
+      const label = formatStepModelLabel({ model: step.model, effort: step.effort, minion: step.minion });
+      return [
+        `## ${step.id}${label ? ` (${label})` : ""}${step.dependsOn.length ? ` after ${step.dependsOn.join(", ")}` : ""}`,
+        "",
+        step.task,
+        ""
+      ];
+    })
   ].join("\n").trimEnd();
 }
 
@@ -465,7 +469,13 @@ export function workflowPickerRows(id: string, wf: MinionWorkflow): Array<{ id: 
     ...wf.steps.flatMap((step) => {
       if (!step.jobId) return [];
       const mark = step.status === "done" ? "✓ " : step.status === "failed" ? "✗ " : "";
-      return [{ id: step.jobId, label: `  › ${mark}${step.id} - ${step.model || `minion ${step.minion}`}` }];
+      const label = formatStepModelLabel({
+        model: step.model,
+        resolvedModel: jobMeta.get(step.jobId)?.resolvedModel,
+        effort: step.effort,
+        minion: step.minion
+      });
+      return [{ id: step.jobId, label: label ? `  › ${mark}${step.id} - ${label}` : `  › ${mark}${step.id}` }];
     })
   ];
 }
@@ -509,15 +519,18 @@ export function formatWorkflowConfirm(
     for (const id of ids) {
       const step = byId.get(id)!;
       const line: ConfirmLine = [
-        { text: `  • ${id}: ${deriveJobTitle(step.task, CONFIRM_STEP_TITLE_LENGTH)} — ` },
-        {
-          text: [step.model, step.effort && `${step.effort} effort`, step.minion && `minion ${step.minion}`]
-            .filter(Boolean)
-            .join(", "),
-          style: "effort",
-          effort: step.effort
-        }
+        { text: `  • ${id}: ${deriveJobTitle(step.task, CONFIRM_STEP_TITLE_LENGTH)} — ` }
       ];
+      if (step.model) {
+        const display = formatModelEffort({ model: step.model, effort: step.effort });
+        line.push({ text: display.modelText, style: "muted" });
+        if (display.effortText) {
+          line.push({ text: ` ${display.effortText}`, style: "effort", effort: step.effort });
+        }
+        if (step.minion) line.push({ text: `, minion ${step.minion}` });
+      } else if (step.minion) {
+        line.push({ text: `minion ${step.minion}` });
+      }
       // A minion step without an explicitly named timeout reads the minion file
       // each tick, so the config default would be the wrong number here.
       line.push(
@@ -589,7 +602,14 @@ function stepBullet(step: WorkflowStep): string {
     ? ` · ${formatTokenUsage(step.tokenUsage.input, step.tokenUsage.output, step.tokenUsage.cacheWrite, step.tokenUsage.cacheRead)} · ${formatCostUsd(step.totalCostUsd).replaceAll("$", "\\$")}`
     : "";
   const link = step.reportPath ? ` · [${step.reportPath}](${pathToFileURL(step.reportPath).href})` : "";
-  return `- ${step.id}: ${step.status} · ${step.model}${stats}${link}${head ? `\n  ${head}` : ""}`;
+  const meta = step.jobId ? jobMeta.get(step.jobId) : undefined;
+  const model = formatStepModelLabel({
+    model: step.model,
+    resolvedModel: meta?.resolvedModel,
+    effort: step.effort,
+    minion: step.minion
+  });
+  return `- ${step.id}: ${step.status}${model ? ` · ${model}` : ""}${stats}${link}${head ? `\n  ${head}` : ""}`;
 }
 
 // The workflow's single end-of-run post: one line per step with its status,
@@ -673,7 +693,8 @@ export function workflowWidgetStatus(
     steps: wf.steps.map((step) => ({
       id: step.id,
       status: step.status,
-      model: (step.jobId && resolvedModel(step.jobId)) || step.model,
+      model: step.model,
+      resolvedModel: step.jobId ? resolvedModel(step.jobId) : undefined,
       effort: step.effort,
       minion: step.minion,
       jobId: step.jobId,

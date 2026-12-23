@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { formatTokenCount, formatTokenUsage } from "../src/minion.ui.js";
+import { createClaudeAdapter } from "../src/adapters/claude.js";
+import { setAdaptersForTest } from "../src/adapters/registry.js";
+import { fakeConfig } from "./fakes.js";
 import { deriveJobTitle, describeJobResult, formatCostUsd, formatJobFrontmatter, formatModelBreakdown, formatNotices, formatRelative, formatTokenModelBreakdown, thinkingPlaceholder, tokenCountsFromUsage, truncateResultForContext } from "../src/format.js";
 
 function fakeOutcome(overrides: Partial<Parameters<typeof describeJobResult>[0]> = {}) {
@@ -288,6 +291,25 @@ describe("formatJobFrontmatter", () => {
       frontmatter,
       "# Pi Minion: claude\n---\nmodel: haiku (medium)\njob_id: f66c0f52-f2e8-45bf-9a61-d40738af09fb\ntoken_usage: ↑0.0K ↓0.0K →9.1K ←22.5K\ncost_usd: \\$0.0222\nbudget_usd: \\$5\nmaxTurns: none\ntimeout: 15m\noutput_path: /tmp/job/abc\n\n---"
     );
+  });
+
+  it("formats the resolved model with the adapter provider and effort", () => {
+    setAdaptersForTest([createClaudeAdapter(fakeConfig())]);
+    try {
+      const frontmatter = formatJobFrontmatter({
+        jobId: "j1",
+        agent: "claude",
+        model: "sonnet",
+        resolvedModel: "claude-haiku-4-5",
+        effort: "medium",
+        maxBudgetUsd: 5,
+        timeoutMs: 900000,
+        jobDir: "/tmp/job/abc"
+      });
+      assert.match(frontmatter, /\nmodel: claude\/claude-haiku-4-5 \(medium\)\n/);
+    } finally {
+      setAdaptersForTest();
+    }
   });
 
   it("omits the effort suffix when effort is undefined", () => {

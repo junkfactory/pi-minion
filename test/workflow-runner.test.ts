@@ -94,6 +94,28 @@ describe("startWorkflow", () => {
     assert.equal(h.started[0].request.effort, "");
   });
 
+  it("formats workflow and step log models with effort", async () => {
+    const h = harness([{ id: "a" }]);
+    h.wf.steps[0].model = "claude/sonnet";
+    h.wf.steps[0].effort = "high";
+    h.failNext();
+    startWorkflow("wf", h.deps);
+    await h.flush();
+    assert.equal(h.logs.find((l) => l.event === "workflow_started")?.info.model, "claude/sonnet (high)");
+    assert.equal(h.logs.find((l) => l.event === "step_failed")?.info.model, "claude/sonnet (high)");
+  });
+
+  it("formats a minion-default step's step_failed log model as 'minion <name>'", async () => {
+    const h = harness([{ id: "a" }]);
+    h.wf.steps[0].model = "";
+    h.wf.steps[0].effort = "high";
+    h.wf.steps[0].minion = "code-reviewer";
+    h.failNext();
+    startWorkflow("wf", h.deps);
+    await h.flush();
+    assert.equal(h.logs.find((l) => l.event === "step_failed")?.info.model, "minion code-reviewer");
+  });
+
   it("names each step job '<workflow title> › <step id>'", async () => {
     const h = harness([{ id: "a" }]);
     startWorkflow("wf", h.deps);
@@ -165,8 +187,8 @@ describe("startWorkflow", () => {
     h.started[1].settle(h.ok("B"));
     await h.flush();
     assert.equal(h.posts.length, 1);
-    assert.ok(h.posts[0].content.includes("- a: done · sonnet · ↑15.9K ↓3.7K →0.0K ←96.4K · \\$0.0049 · [/r/A.md](file:///r/A.md)"));
-    assert.ok(h.posts[0].content.includes("- b: done · sonnet · [/r/B.md](file:///r/B.md)"));
+    assert.ok(h.posts[0].content.includes("- a: done · sonnet (medium) · ↑15.9K ↓3.7K →0.0K ←96.4K · \\$0.0049 · [/r/A.md](file:///r/A.md)"));
+    assert.ok(h.posts[0].content.includes("- b: done · sonnet (medium) · [/r/B.md](file:///r/B.md)"));
   });
 
   it("aborts the whole run when a step fails: dependents skip, independent branches cancel", async () => {
@@ -677,8 +699,11 @@ describe("scheduled workflows", () => {
   it("tick skips while the last workflow is running, then starts a fresh one", async () => {
     const h = harness([]);
     workflows.clear();
-    const logs: string[] = [];
-    const deps = { ...h.deps, log: (event: string) => void logs.push(event) } as WorkflowDeps;
+    const logs: Array<{ event: string; info: { model: string } }> = [];
+    const deps = {
+      ...h.deps,
+      log: (event: string, info: { model: string }) => void logs.push({ event, info })
+    } as WorkflowDeps;
     schedules.set("sch", {
       kind: "workflow",
       title: "T",
@@ -687,7 +712,11 @@ describe("scheduled workflows", () => {
       cwd: "/w",
       sessionId: "s1",
       maxResultPreviewBytes: 1000,
-      def: { title: "T", context: "No prior context.", steps: [{ id: "a", task: "t", model: "sonnet" }] },
+      def: {
+        title: "T",
+        context: "No prior context.",
+        steps: [{ id: "a", task: "t", model: "claude/sonnet", effort: "high" }]
+      },
       runs: 0,
       skipped: 0
     } as unknown as MinionSchedule);
@@ -699,7 +728,7 @@ describe("scheduled workflows", () => {
     const schedule = schedules.get("sch") as any;
     assert.equal(schedule.skipped, 1);
     assert.equal(schedule.runs, 1);
-    assert.ok(logs.includes("skipped"));
+    assert.equal(logs.find((entry) => entry.event === "skipped")?.info.model, "claude/sonnet (high)");
 
     h.started[0].settle(h.ok("A"));
     await h.flush();

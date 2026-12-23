@@ -193,10 +193,10 @@ describe("recentStandaloneTrails", () => {
     const { ctx } = fakeCtx();
     const rows = recentStandaloneTrails(ctx as any, meta);
     const labels = new Map(rows.map((r) => [r.id, r.label]));
-    assert.match(labels.get("done")!, /^✓ D · sonnet · done \d+m ago$/);
-    assert.match(labels.get("err")!, /^✗ E · sonnet · errored \d+m ago$/);
+    assert.match(labels.get("done")!, /^✓ D · claude\/sonnet · done \d+m ago$/);
+    assert.match(labels.get("err")!, /^✗ E · claude\/sonnet · errored \d+m ago$/);
     // The plan calls for '−' (U+2212) on cancelled standalone rows.
-    assert.match(labels.get("can")!, /^− C · sonnet · cancelled \d+m ago$/);
+    assert.match(labels.get("can")!, /^− C · claude\/sonnet · cancelled \d+m ago$/);
   });
 
   it("prefers resolvedModel over the requested alias in the trail label", () => {
@@ -214,7 +214,7 @@ describe("recentStandaloneTrails", () => {
     ]);
     const { ctx } = fakeCtx();
     const rows = recentStandaloneTrails(ctx as any, meta);
-    assert.match(rows[0]!.label, /· claude-opus-5-5 · /);
+    assert.match(rows[0]!.label, /· claude\/claude-opus-5-5 · /);
   });
 });
 
@@ -559,7 +559,7 @@ describe("runTrailBrowser — steps view", () => {
     const { component } = openBrowser(state);
     component.handleInput("\x1b[B"); // cursor onto the workflow row
     component.handleInput("\r"); // enter → steps view
-    assert.match(renderText(component), /› alpha · done · sonnet · turn 3\/20 · /);
+    assert.match(renderText(component), /› alpha · done · claude\/sonnet \(low\) · turn 3\/20 · /);
   });
 
   it("skips steps with no jobId defensively in the steps view", async () => {
@@ -849,7 +849,7 @@ describe("label formatters", () => {
         finishedAt: Date.now() - 60_000
       })
     );
-    assert.match(label, /^✗ T · claude-opus-5-5 · errored \d+m ago$/);
+    assert.match(label, /^✗ T · claude\/claude-opus-5-5 · errored \d+m ago$/);
   });
 
   it("formatWorkflowTrailLabel renders the counts line and the workflow status", () => {
@@ -887,7 +887,19 @@ describe("label formatters", () => {
       jobId: "ja",
       finishedAt: Date.now() - 60_000
     });
-    assert.match(label, /^› alpha · done · claude-opus-5-5 · /);
+    assert.match(label, /^› alpha · done · claude\/claude-opus-5-5 \(low\) · /);
+  });
+
+  it("formatStepTrailLabel names a minion-default step and drops a nameless empty segment", () => {
+    const base = { task: "t", dependsOn: [], status: "pending" as const, finishedAt: Date.now() - 60_000 };
+    assert.match(
+      formatStepTrailLabel({ ...base, id: "alpha", model: "", effort: "low", minion: "coder" }),
+      /^› alpha · pending · minion coder · \d+m ago$/
+    );
+    assert.match(
+      formatStepTrailLabel({ ...base, id: "alpha", model: "", effort: "low" }),
+      /^› alpha · pending · \d+m ago$/
+    );
   });
 
   it("formatStepTrailLabel appends the final turn count, capped or uncapped, and nothing at zero", () => {
@@ -900,6 +912,22 @@ describe("label formatters", () => {
     assert.match(at({ turnsSeen: 3 }), / · turn 3 · /);
     assert.doesNotMatch(at({ turnsSeen: 0, maxTurns: 20 }), /turn/);
     assert.doesNotMatch(at({}), /turn/);
+  });
+
+  it("formatStepTrailLabel keeps the turn segment single-spaced when the model label drops", () => {
+    const step = {
+      id: "alpha",
+      task: "t",
+      model: "",
+      effort: "low",
+      dependsOn: [],
+      status: "running" as const,
+      jobId: "ja"
+    };
+    jobMeta.set("ja", fakeMeta({ title: "step", model: "sonnet", status: "running", finishedAt: 1, turnsSeen: 3, maxTurns: 20 }));
+    const label = formatStepTrailLabel(step);
+    assert.match(label, /^› alpha · running · turn 3\/20 · /);
+    assert.doesNotMatch(label, /· ·/);
   });
 });
 

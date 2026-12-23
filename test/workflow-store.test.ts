@@ -235,7 +235,7 @@ describe("minion steps", () => {
       undefined,
       () => true
     );
-    assert.match(plain(lines), /• a: Review the diff — sonnet, high effort, minion code-reviewer · ≤ minion default timeout/);
+    assert.match(plain(lines), /• a: Review the diff — sonnet \(high\), minion code-reviewer · ≤ minion default timeout/);
   });
 });
 
@@ -264,10 +264,10 @@ describe("formatWorkflowConfirm", () => {
       [
         "",
         "Stage 1 (start right away, in parallel)",
-        "  • bugs: Find bugs in the auth changes — sonnet, medium effort · ≤10m",
-        "  • perf: Find performance issues — sonnet, high effort · ≤10m",
+        "  • bugs: Find bugs in the auth changes — sonnet (medium) · ≤10m",
+        "  • perf: Find performance issues — sonnet (high) · ≤10m",
         "Stage 2",
-        "  • verify: Verify each finding: {{steps.bugs.result}} — luna, low effort · ≤10m · starts when bugs, perf finish; uses its result",
+        "  • verify: Verify each finding: {{steps.bugs.result}} — luna (low) · ≤10m · starts when bugs, perf finish; uses its result",
         "",
         "Each minion works in the background in this workspace. A step that fails or reports its packet",
         "unworkable aborts the whole run and posts a summary; otherwise one summary posts when all",
@@ -292,11 +292,13 @@ describe("formatWorkflowConfirm", () => {
     );
     const find = (prefix: string) => lines.find((line) => line[0]?.text.startsWith(prefix))!;
     assert.equal(find("Stage 1")[0]!.style, "muted");
-    assert.deepEqual(find("  • a:")[1], { text: "sonnet, high effort", style: "effort", effort: "high" });
+    const a = find("  • a:");
+    assert.deepEqual(a[1], { text: "sonnet", style: "muted" });
+    assert.deepEqual(a[2], { text: " (high)", style: "effort", effort: "high" });
     const b = find("  • b:");
-    assert.equal(b[1]!.effort, "medium");
-    assert.equal(b[3]!.style, "muted");
-    assert.match(b[3]!.text, /starts when a finishes; uses its result/);
+    assert.equal(b[2]!.effort, "medium");
+    assert.equal(b[4]!.style, "muted");
+    assert.match(b[4]!.text, /starts when a finishes; uses its result/);
     assert.equal(find("Run this workflow?")[0]!.style, undefined);
   });
 });
@@ -327,7 +329,7 @@ describe("budget display with unenforced adapters", () => {
     const { title, lines } = formatWorkflowConfirm(workflow, config, undefined, enforces);
     assert.equal(title, "T — 3 pi minions in 1 stage, budget cap $2.00 + 2 steps with no cost ceiling");
     const text = plain(lines);
-    assert.match(text, /• b: Task b — gpt-5, medium effort · ≤10m · no cost ceiling/);
+    assert.match(text, /• b: Task b — pi\/gpt-5 \(medium\) · ≤10m · no cost ceiling/);
     assert.doesNotMatch(text.split("\n").find((l) => l.includes("• a:"))!, /no cost ceiling/);
     const marker = lines.find((line) => line[0]?.text.startsWith("  • b:"))!.at(-1)!;
     assert.equal(marker.style, "muted");
@@ -495,8 +497,8 @@ describe("withEffectiveLimits", () => {
       config
     );
     const text = plain(lines);
-    assert.match(text, /• a: Task a — sonnet, medium effort · ≤10m/);
-    assert.match(text, /• b: Task b — sonnet, medium effort · ≤1m/);
+    assert.match(text, /• a: Task a — sonnet \(medium\) · ≤10m/);
+    assert.match(text, /• b: Task b — sonnet \(medium\) · ≤1m/);
   });
 });
 
@@ -529,8 +531,8 @@ describe("workflow step naming and picker rows", () => {
     const rows = workflowPickerRows("wf1", wf);
     assert.deepEqual(rows, [
       { id: "wf1", label: formatWorkflowLabel(wf) },
-      { id: "job-a", label: `  › ${wf.steps[0]!.id} - haiku` },
-      { id: "job-b", label: `  › ✓ ${wf.steps[1]!.id} - sonnet` }
+      { id: "job-a", label: `  › ${wf.steps[0]!.id} - haiku (medium)` },
+      { id: "job-b", label: `  › ✓ ${wf.steps[1]!.id} - sonnet (low)` }
     ]);
   });
 
@@ -543,7 +545,25 @@ describe("workflow step naming and picker rows", () => {
     const rows = workflowPickerRows("wf1", wf);
     assert.deepEqual(rows, [
       { id: "wf1", label: formatWorkflowLabel(wf) },
-      { id: "job-x", label: `  › ✗ ${wf.steps[0]!.id} - haiku` }
+      { id: "job-x", label: `  › ✗ ${wf.steps[0]!.id} - haiku (medium)` }
+    ]);
+  });
+
+  it("names a minion-default step in picker rows and drops a nameless empty one", () => {
+    const wf = fakeWorkflow();
+    wf.steps[0]!.status = "running";
+    wf.steps[0]!.jobId = "job-a";
+    wf.steps[0]!.model = "";
+    wf.steps[0]!.minion = "coder";
+    wf.steps[1]!.status = "done";
+    wf.steps[1]!.jobId = "job-b";
+    wf.steps[1]!.model = "";
+    delete wf.steps[1]!.minion;
+    const rows = workflowPickerRows("wf1", wf);
+    assert.deepEqual(rows, [
+      { id: "wf1", label: formatWorkflowLabel(wf) },
+      { id: "job-a", label: `  › ${wf.steps[0]!.id} - minion coder` },
+      { id: "job-b", label: `  › ✓ ${wf.steps[1]!.id}` }
     ]);
   });
 });
@@ -585,8 +605,8 @@ describe("workflow status helpers", () => {
     const text = formatWorkflowSummary(wf);
     assert.match(text, /workflow failed: Review MR/);
     assert.match(text, /1 done, 1 failed/);
-    assert.match(text, /- bugs: done · sonnet · \[\/r\/bugs\.md\]\(file:\/\/\/r\/bugs\.md\)/);
-    assert.match(text, /- verify: failed · luna$/m);
+    assert.match(text, /- bugs: done · sonnet \(medium\) · \[\/r\/bugs\.md\]\(file:\/\/\/r\/bugs\.md\)/);
+    assert.match(text, /- verify: failed · luna \(low\)$/m);
   });
 
   it("adds token usage and cost to a step's line when it reported usage", () => {
@@ -595,8 +615,8 @@ describe("workflow status helpers", () => {
     wf.steps[0].tokenUsage = { input: 15_900, output: 3_700, cacheWrite: 0, cacheRead: 96_400 };
     wf.steps[0].totalCostUsd = 0.0049;
     const text = formatWorkflowSummary(wf);
-    assert.ok(text.includes("- bugs: done · sonnet · ↑15.9K ↓3.7K →0.0K ←96.4K · \\$0.0049 · [/r/bugs.md](file:///r/bugs.md)"));
-    assert.match(text, /- verify: failed · luna$/m);
+    assert.ok(text.includes("- bugs: done · sonnet (medium) · ↑15.9K ↓3.7K →0.0K ←96.4K · \\$0.0049 · [/r/bugs.md](file:///r/bugs.md)"));
+    assert.match(text, /- verify: failed · luna \(low\)$/m);
   });
 
   it("shows a pre-spawn failure reason inline and drops the reportPath note when no step has one", () => {
@@ -606,16 +626,26 @@ describe("workflow status helpers", () => {
     wf.steps[1].status = "skipped";
     delete wf.steps[0].reportPath;
     const text = formatWorkflowSummary(wf);
-    assert.match(text, /- bugs: failed · sonnet\n {2}Unknown model "opencode-go\/luna"/);
-    assert.match(text, /- verify: skipped · luna$/m);
+    assert.match(text, /- bugs: failed · sonnet \(medium\)\n {2}Unknown model "opencode-go\/luna"/);
+    assert.match(text, /- verify: skipped · luna \(low\)$/m);
     assert.doesNotMatch(text, /Open a step's reportPath/);
+  });
+
+  it("names a minion-default step in the summary and drops a nameless empty segment", () => {
+    const wf = fakeWorkflow();
+    wf.steps[1].status = "failed";
+    wf.steps[1].model = "";
+    wf.steps[1].minion = "coder";
+    assert.match(formatWorkflowSummary(wf), /- verify: failed · minion coder$/m);
+    delete wf.steps[1].minion;
+    assert.match(formatWorkflowSummary(wf), /- verify: failed$/m);
   });
 
   it("inlines a step's first non-empty result line as an indented TLDR, capped at 200 chars", () => {
     const wf = fakeWorkflow();
     wf.steps[0].result = "\n  Shipped the fix.  \nMore detail here.";
     const text = formatWorkflowSummary(wf);
-    assert.ok(text.includes("- bugs: done · sonnet · [/r/bugs.md](file:///r/bugs.md)\n  Shipped the fix."));
+    assert.ok(text.includes("- bugs: done · sonnet (medium) · [/r/bugs.md](file:///r/bugs.md)\n  Shipped the fix."));
     assert.match(
       text,
       /Open the reportPath of the step whose TLDR above isn't enough — that one file, not every report\./
@@ -641,11 +671,11 @@ describe("workflow status helpers", () => {
     );
   });
 
-  it("shows a step's resolved model id once its job reports one, the alias before", () => {
+  it("keeps the requested model and carries a step's resolved model id once its job reports one", () => {
     const status = workflowWidgetStatus(fakeWorkflow(), (jobId) => (jobId === "j2" ? "gpt-6-luna" : undefined));
     assert.deepEqual(
-      status.steps.map((s) => [s.id, s.model]),
-      [["bugs", fakeWorkflow().steps[0].model], ["verify", "gpt-6-luna"]]
+      status.steps.map((s) => [s.id, s.model, s.resolvedModel]),
+      [["bugs", "sonnet", undefined], ["verify", "luna", "gpt-6-luna"]]
     );
   });
 
@@ -761,7 +791,32 @@ describe("formatWorkflowPlan", () => {
     });
     assert.equal(
       plan,
-      "Workflow: Review MR\n\nContext: No prior context.\n\n## bugs (sonnet/medium)\n\nFind bugs\n\n## verify (luna/low) after bugs\n\nVerify them"
+      "Workflow: Review MR\n\nContext: No prior context.\n\n## bugs (sonnet (medium))\n\nFind bugs\n\n## verify (luna (low)) after bugs\n\nVerify them"
     );
+  });
+
+  it("omits missing effort, uses the adapter command, and names a minion when no model is set", () => {
+    const plan = formatWorkflowPlan({
+      title: "T",
+      context: "c",
+      steps: [
+        { id: "a", task: "A", model: "gpt-5", effort: "", dependsOn: [], status: "pending" },
+        { id: "b", task: "B", model: "", effort: "", minion: "reviewer", dependsOn: [], status: "pending" },
+        { id: "c", task: "C", model: "", effort: "", dependsOn: [], status: "pending" }
+      ]
+    });
+    assert.match(plan, /## a \(pi\/gpt-5\)/);
+    assert.match(plan, /## b \(minion reviewer\)/);
+    assert.match(plan, /^## c$/m);
+
+    const wf = fakeWorkflow({
+      steps: [
+        { id: "a", task: "A", model: "gpt-5", effort: "", dependsOn: [], status: "done", jobId: "ja" },
+        { id: "b", task: "B", model: "", effort: "", minion: "reviewer", dependsOn: [], status: "done", jobId: "jb" }
+      ]
+    });
+    const summary = formatWorkflowSummary(wf);
+    assert.match(summary, /- a: done · pi\/gpt-5$/m);
+    assert.match(summary, /- b: done · minion reviewer/);
   });
 });

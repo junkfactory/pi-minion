@@ -2,6 +2,7 @@ import type { Cron } from "croner";
 import type { MinionRequest } from "./adapters/types.js";
 import { distinctModels } from "./format.js";
 import { glyph } from "./glyphs.js";
+import { formatModelEffort } from "./model-display.js";
 import type { JobMetaEntry } from "./job-types.js";
 import type { WorkflowDef } from "./workflow-store.js";
 
@@ -131,11 +132,18 @@ export function formatScheduleLabel(
   if (schedule.kind === "workflow") {
     return `${glyph("⏱⇉ ")}${schedule.title} · ${schedule.def.steps.length} steps · ${schedule.cron} · next ${formatNextRun(nextRun, now)}`;
   }
-  const model = resolvedModel ?? schedule.request.model;
   // The minion names the schedule's prompt/tool surface as well as its model
   // default; the model itself stays visible (it may be the minion's default).
-  const minionLabel = schedule.request.minion ? `${schedule.request.minion} minion · ` : "";
-  return `${glyph("⏱ ")}${schedule.title} · ${minionLabel}${model}${schedule.effort ? ` / ${schedule.effort}` : ""} · ${schedule.cron} · next ${formatNextRun(nextRun, now)}`;
+  const minionLabel = schedule.request.minion ? `${schedule.request.minion} minion` : "";
+  // An empty model (minion schedule before its first run resolved one) drops
+  // the segment; the minion label already names it, so no `minion <name>` here.
+  const model = schedule.request.model.trim()
+    ? formatModelEffort({ model: schedule.request.model, resolvedModel, effort: schedule.effort }).text
+    : "";
+  const parts = [minionLabel, model, schedule.cron, `next ${formatNextRun(nextRun, now)}`].filter(
+    (part) => part
+  );
+  return `${glyph("⏱ ")}${schedule.title} · ${parts.join(" · ")}`;
 }
 
 // Lets a scheduled minion end its own schedule ("monitor X until Y"): the

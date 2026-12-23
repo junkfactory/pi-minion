@@ -17,7 +17,7 @@ describe("glyphs", () => {
         { title: "Nightly review", cron: "0 9 * * 1-5", effort: "medium", kind: "job", request: { model: "haiku" } },
         null
       ),
-      "⏱ Nightly review · haiku / medium · 0 9 * * 1-5 · next —"
+      "⏱ Nightly review · haiku (medium) · 0 9 * * 1-5 · next —"
     );
   });
 
@@ -32,7 +32,7 @@ describe("glyphs", () => {
         { title: "Nightly review", cron: "0 9 * * 1-5", effort: "medium", kind: "job", request: { model: "haiku" } },
         null
       ),
-      "Nightly review · haiku / medium · 0 9 * * 1-5 · next —"
+      "Nightly review · haiku (medium) · 0 9 * * 1-5 · next —"
     );
     // undefined falls back to enabled (a config without the key keeps glyphs).
     setShowGlyphs(undefined);

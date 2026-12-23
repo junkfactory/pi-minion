@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Cron } from "croner";
+import { createClaudeAdapter } from "../src/adapters/claude.js";
+import { setAdaptersForTest } from "../src/adapters/registry.js";
+import { fakeConfig } from "./fakes.js";
 import {
   formatNextRun,
   formatScheduleLabel,
@@ -78,22 +81,50 @@ describe("formatScheduleLabel", () => {
   it("shows the alias before any run has resolved a model", () => {
     assert.equal(
       formatScheduleLabel(schedule, next, undefined, now),
-      "⏱ Nightly review · haiku / medium · 0 9 * * 1-5 · next 09:00"
+      "⏱ Nightly review · haiku (medium) · 0 9 * * 1-5 · next 09:00"
     );
   });
 
   it("prefers the latest run's resolved model", () => {
     assert.equal(
       formatScheduleLabel(schedule, next, "claude-haiku-4-5", now),
-      "⏱ Nightly review · claude-haiku-4-5 / medium · 0 9 * * 1-5 · next 09:00"
+      "⏱ Nightly review · claude-haiku-4-5 (medium) · 0 9 * * 1-5 · next 09:00"
     );
   });
 
   it("names the minion when the schedule captured one", () => {
     assert.equal(
       formatScheduleLabel({ ...schedule, request: { ...schedule.request, minion: "code-reviewer" } }, next, undefined, now),
-      "⏱ Nightly review · code-reviewer minion · haiku / medium · 0 9 * * 1-5 · next 09:00"
+      "⏱ Nightly review · code-reviewer minion · haiku (medium) · 0 9 * * 1-5 · next 09:00"
     );
+  });
+
+  it("drops the model segment for a minion schedule before any run resolved a model", () => {
+    const minionSchedule = {
+      ...schedule,
+      effort: "high",
+      request: { ...schedule.request, model: "", minion: "code-reviewer" }
+    };
+    assert.equal(
+      formatScheduleLabel(minionSchedule, next, undefined, now),
+      "⏱ Nightly review · code-reviewer minion · 0 9 * * 1-5 · next 09:00"
+    );
+  });
+
+  it("uses the adapter command until the model resolves and omits missing effort", () => {
+    setAdaptersForTest([createClaudeAdapter(fakeConfig({ models: { allowed: [], blocked: [] } }))]);
+    try {
+      assert.equal(
+        formatScheduleLabel(schedule, next, undefined, now),
+        "⏱ Nightly review · claude/haiku (medium) · 0 9 * * 1-5 · next 09:00"
+      );
+      assert.equal(
+        formatScheduleLabel({ ...schedule, effort: undefined }, next, undefined, now),
+        "⏱ Nightly review · claude/haiku · 0 9 * * 1-5 · next 09:00"
+      );
+    } finally {
+      setAdaptersForTest();
+    }
   });
 });
 

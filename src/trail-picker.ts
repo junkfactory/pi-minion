@@ -18,6 +18,7 @@ import {
 import { backfillModal, resolveAdapterForJob } from "./modal.js";
 import { formatRelative } from "./format.js";
 import { glyph } from "./glyphs.js";
+import { formatModelEffort, formatStepModelLabel } from "./model-display.js";
 import { JOB_ROOT, jobMeta, relevantJobsForSession } from "./job-store.js";
 import type { JobMetaEntry } from "./job-types.js";
 import {
@@ -101,7 +102,11 @@ export function formatStandaloneTrailLabel(meta: JobMetaEntry): string {
         : meta.status === "cancelled"
           ? glyph("− ")
           : "";
-  const model = meta.resolvedModel ?? meta.model;
+  const model = formatModelEffort({
+    model: meta.model,
+    resolvedModel: meta.resolvedModel,
+    effort: meta.effort
+  }).text;
   return `${prefix}${meta.title} · ${model} · ${meta.status} ${formatRelative(meta.finishedAt ?? Date.now())}`;
 }
 
@@ -116,15 +121,26 @@ export function formatWorkflowTrailLabel(wf: MinionWorkflow): string {
 
 export function formatStepTrailLabel(step: MinionWorkflow["steps"][number]): string {
   const meta = step.jobId ? jobMeta.get(step.jobId) : undefined;
-  const model = meta?.resolvedModel ?? step.model;
+  const model = formatStepModelLabel({
+    model: step.model,
+    resolvedModel: meta?.resolvedModel,
+    effort: step.effort,
+    minion: step.minion
+  });
   const turns =
     meta?.turnsSeen !== undefined && meta.turnsSeen > 0
-      ? ` · ${formatTurns(
-          { current: meta.turnsSeen, max: meta.maxTurns },
-          (count) => `turn ${count}`
-        )}`
+      ? formatTurns({ current: meta.turnsSeen, max: meta.maxTurns }, (count) => `turn ${count}`)
       : "";
-  return `${glyph("› ")}${step.id} · ${step.status} · ${model}${turns} · ${formatRelative(step.finishedAt ?? Date.now())}`;
+  // A minion-default (or nameless) step has no model label: each optional
+  // segment joins independently, so no empty or double-separated part appears.
+  const parts = [
+    step.id,
+    step.status,
+    ...(model ? [model] : []),
+    ...(turns ? [turns] : []),
+    formatRelative(step.finishedAt ?? Date.now())
+  ];
+  return `${glyph("› ")}${parts.join(" · ")}`;
 }
 
 // Sentinel id for the top picker's "✓ Completed · N trails" row. Picking
@@ -356,7 +372,8 @@ class TrailBrowser implements Component {
     const state: ModalState = {
       jobId: meta.id,
       title: meta.title,
-      model: meta.resolvedModel ?? meta.model,
+      model: meta.model,
+      resolvedModel: meta.resolvedModel,
       effort: meta.effort,
       prompt: meta.prompt,
       ...(meta.turnsSeen !== undefined && {

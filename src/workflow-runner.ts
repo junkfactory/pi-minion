@@ -9,7 +9,7 @@ import {
   postToSession,
   stopJob
 } from "./job-store.js";
-import { distinctModels } from "./format.js";
+import { formatStepModelLabel, formatStepsModelEffort } from "./model-display.js";
 import { logJobEvent, type JobLogEvent } from "./log.js";
 import { hasStopMarker, STOP_SCHEDULE_INSTRUCTION, schedules, stopSchedule } from "./schedule-store.js";
 import {
@@ -91,7 +91,7 @@ const BLOCKED = new Set(["failed", "skipped", "cancelled"]);
 function logInfo(id: string, wf: MinionWorkflow, detail?: string) {
   return {
     id,
-    model: distinctModels(wf.steps),
+    model: formatStepsModelEffort(wf.steps),
     detail: `title="${wf.title}" steps=${wf.steps.length}${detail ? ` ${detail}` : ""}`
   };
 }
@@ -321,7 +321,7 @@ function startStep(id: string, wf: MinionWorkflow, step: WorkflowStep, deps: Wor
       // no job, no report, no log line — record the reason on the step and
       // in the job log so a failed step says why instead of bare "failed".
       const reason = error instanceof Error ? error.message : String(error);
-      deps.log("step_failed", { id: step.id, model: step.model, detail: `error="${reason.replaceAll('"', "'")}"` });
+      deps.log("step_failed", { id: step.id, model: formatStepModelLabel({ model: step.model, effort: step.effort, minion: step.minion }), detail: `error="${reason.replaceAll('"', "'")}"` });
       settle({ ok: false, errorReason: reason });
     }
   );
@@ -365,12 +365,11 @@ export function tickWorkflowSchedule(scheduleId: string, deps: WorkflowDeps): "s
   const schedule = schedules.get(scheduleId);
   if (schedule?.kind !== "workflow") return undefined;
   const { def } = schedule;
-  const models = distinctModels(def.steps);
   if (isWorkflowRunning(workflows, schedule.lastWorkflowId)) {
     schedule.skipped++;
     deps.log("skipped", {
       id: scheduleId,
-      model: models,
+      model: formatStepsModelEffort(def.steps),
       detail: `running_workflow_id=${schedule.lastWorkflowId}`
     });
     return "skipped";

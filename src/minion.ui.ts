@@ -48,6 +48,7 @@ import {
 import type { TokenCounts } from "./adapters/types.js";
 import { truncate } from "./adapters/util.js";
 import { glyph } from "./glyphs.js";
+import { formatModelEffort } from "./model-display.js";
 import {
   headerRow,
   jobDetailScrollKeys,
@@ -61,6 +62,7 @@ import {
 export type JobStatusUpdate = {
   title: string;
   model: string;
+  resolvedModel?: string;
   effort: string;
   startedAt: number;
   previewLine?: string;
@@ -98,6 +100,7 @@ export type WorkflowWidgetStatus = {
     id: string;
     status: WorkflowStepStatus;
     model: string;
+    resolvedModel?: string;
     effort: string;
     minion?: string;
     jobId?: string;
@@ -162,7 +165,7 @@ export interface JobUI {
    */
   openModal(
     id: string,
-    initial: { title: string; model: string; prompt: string; text?: string; effort?: string; finished?: boolean },
+    initial: { title: string; model: string; resolvedModel?: string; prompt: string; text?: string; effort?: string; finished?: boolean },
     nav?: StepNav,
     loadJob?: ModalJobLoader
   ): Promise<void>;
@@ -282,6 +285,7 @@ export type ModalState = {
   jobId: string;
   title: string;
   model: string;
+  resolvedModel?: string;
   /** The minion job's own resolved effort/thinking level — never the main session's. */
   effort?: string;
   /** The prompt sent to the pi minion; static for the life of the modal. */
@@ -352,12 +356,12 @@ export function formatTurns(
   return formatCount(count);
 }
 
-// "(model/effort) · tokens · 3/20 turns · 12s", shared by standalone job rows
+// "model (effort) · tokens · 3/20 turns · 12s", shared by standalone job rows
 // and every workflow step row. No startedAt (a step that hasn't run) omits
 // elapsed.
 function formatJobMeta(
   theme: Theme,
-  status: Pick<JobStatusUpdate, "model" | "effort" | "tokenUsage" | "finishedAt" | "turns"> & {
+  status: Pick<JobStatusUpdate, "model" | "resolvedModel" | "effort" | "tokenUsage" | "finishedAt" | "turns"> & {
     startedAt?: number;
   }
 ): string {
@@ -368,10 +372,20 @@ function formatJobMeta(
   // Same per-effort border color the detail modal uses for its own
   // header/border, so a job's thinking level reads consistently between
   // the live widget row and its modal.
+  const display = formatModelEffort({
+    model: status.model,
+    resolvedModel: status.resolvedModel,
+    effort: status.effort
+  });
   const effortColor = theme.getThinkingBorderColor(
-    status.effort as Parameters<Theme["getThinkingBorderColor"]>[0]
+    (status.effort ?? "off") as Parameters<Theme["getThinkingBorderColor"]>[0]
   );
-  const modelEffortPart = effortColor(`(${status.model}/${status.effort})`);
+  const modelEffortPart = [
+    theme.fg("syntaxComment", display.modelText),
+    display.effortText ? effortColor(display.effortText) : undefined
+  ]
+    .filter(Boolean)
+    .join(" ");
   const tokenUsagePart = status.tokenUsage
     ? theme.fg(
         "syntaxComment",
@@ -534,7 +548,16 @@ export function jobDetailSpec(state: ModalState): FrameSpec {
       // box outline visually agree), then a finished marker once done.
       const titlePart = theme.bold(theme.fg("accent", state.title));
       const dot = theme.fg("syntaxComment", " · ");
-      const badges = [theme.fg("syntaxComment", state.model), color(`thinking: ${state.effort ?? "off"}`)];
+      const display = formatModelEffort({
+        model: state.model,
+        resolvedModel: state.resolvedModel,
+        effort: state.effort
+      });
+      const badges = [
+        [theme.fg("syntaxComment", display.modelText), display.effortText ? color(display.effortText) : undefined]
+          .filter(Boolean)
+          .join(" ")
+      ];
       if (state.turns && state.turns.current > 0) {
         badges.push(
           theme.fg("syntaxComment", formatTurns(state.turns, (count) => `turn: ${count}`))
@@ -995,7 +1018,7 @@ export function createJobUI(
       // occur so the common (unique) case keeps the plain label.
       const seen = new Map<string, number>();
       const labels = [
-        ...entries.map(([, status]) => `${status.title} - ${status.model}`),
+        ...entries.map(([, status]) => `${status.title} - ${formatModelEffort({ model: status.model, resolvedModel: status.resolvedModel, effort: status.effort }).text}`),
         ...extra.map((item) => item.label)
       ].map((base) => {
         const count = (seen.get(base) ?? 0) + 1;
@@ -1016,7 +1039,7 @@ export function createJobUI(
 
   function openModal(
     id: string,
-    initial: { title: string; model: string; prompt: string; text?: string; effort?: string; finished?: boolean },
+    initial: { title: string; model: string; resolvedModel?: string; prompt: string; text?: string; effort?: string; finished?: boolean },
     nav?: StepNav,
     loadJob?: ModalJobLoader
   ): Promise<void> {
@@ -1024,6 +1047,7 @@ export function createJobUI(
       jobId: id,
       title: initial.title,
       model: initial.model,
+      resolvedModel: initial.resolvedModel,
       effort: initial.effort,
       prompt: initial.prompt,
       blocks: initial.text ? [{ type: "text", text: initial.text }] : [],
@@ -1175,7 +1199,7 @@ export function createJobUI(
     gateModalMutation(
       id,
       (state) => {
-        state.model = model;
+        state.resolvedModel = model;
         state.requestRender();
       },
       () => setModalModel(id, model)

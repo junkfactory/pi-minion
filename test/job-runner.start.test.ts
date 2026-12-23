@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, UsageRecord } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition, UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { StepRunStats } from "../src/minion.ui.js";
 
 const realHome = process.env.HOME;
@@ -261,7 +261,7 @@ process.env.HOME = home;
 process.env.PATH = `${bin}:${realPath}`;
 
 const { startJob, validateRequest } = await import("../src/job-runner.js");
-const { validateWorkflowSteps } = await import("../src/tools.js");
+const { registerTools, validateWorkflowSteps } = await import("../src/tools.js");
 const { JOB_ROOT, bindSessionApi, jobMeta, jobs, markJobFinished, pruneOldJobs, steerJob, stopJob } = await import("../src/job-store.js");
 const { LOG_PATH } = await import("../src/log.js");
 const { startWorkflowSession } = await import("../src/child-session.js");
@@ -269,7 +269,7 @@ const { setAdaptersForTest } = await import("../src/adapters/registry.js");
 const { createClaudeAdapter, userMessageFrame } = await import("../src/adapters/claude.js");
 const { abortFrame, promptFrame, setModelRegistry, steerFrame } = await import("../src/adapters/pi.js");
 const { createPiAdapter } = await import("../src/adapters/pi.js");
-const { createFakeAdapter, fakeConfig, fakeModelRegistry } = await import("./fakes.js");
+const { createFakeAdapter, fakeConfig, fakeCtx, fakeModelRegistry, fakeTheme } = await import("./fakes.js");
 
 // Pin config-bound adapters so ensureRegistry no-ops: validateRequest and
 // startJob resolve against these instead of whatever CLIs happen to be
@@ -529,7 +529,7 @@ describe("startJob", () => {
       await waitFor(() => readFileSync(LOG_PATH, "utf8").includes(`status=started job_id=${id}`));
       assert.match(
         readFileSync(LOG_PATH, "utf8"),
-        new RegExp(`status=started job_id=${id} model=sonnet`)
+        new RegExp(`status=started job_id=${id} model=claude/sonnet \\(high\\)`)
       );
       await waitFor(() => jobMeta.get(id)?.status === "done");
       // The display/session surfaces use the merged values too: the posted
@@ -1432,6 +1432,29 @@ describe("startJob", () => {
     assert.ok(existsSync(workflow.file!), "workflow session kept");
     assert.ok(existsSync(stepSession), "step session kept");
     assert.match(readFileSync(workflow.file!, "utf8"), /SUMMARY/);
+  });
+
+  it("run_pi_minion reply includes the formatted model and effort", async () => {
+    const registered: ToolDefinition[] = [];
+    registerTools({
+      registerTool: (definition: ToolDefinition) => registered.push(definition)
+    } as unknown as ExtensionAPI);
+    const run = registered.find((definition) => definition.name === "run_pi_minion");
+    assert.ok(run, "run_pi_minion is registered");
+    const { ctx } = fakeCtx(fakeTheme(), { cwd: workspace, sessionId: "tool-reply-session" });
+    const result = (await run.execute(
+      "call-run",
+      { task: "Do a thing MODE:ok", model: "sonnet", effort: "medium", context: "No prior context." },
+      undefined,
+      undefined,
+      ctx as unknown as ExtensionToolContext
+    )) as { content: Array<{ text?: string }>; details: { id: string } };
+    const id = result.details.id;
+    assert.match(
+      result.content[0].text ?? "",
+      new RegExp(`^Pi minion job ${id} \\(claude/sonnet \\(medium\\)\\) is running in the background\\.`)
+    );
+    await waitFor(() => jobMeta.get(id)?.status === "done");
   });
 
   it("a failure before spawn leaves the job errored, not running", async () => {

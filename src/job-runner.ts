@@ -59,6 +59,7 @@ import {
   sessionApi
 } from "./job-store.js";
 import { logJobEvent, type JobLogEvent } from "./log.js";
+import { formatModelEffort } from "./model-display.js";
 import { applyModalEvent } from "./modal.js";
 import { createOutputCapture } from "./output-capture.js";
 import { pruneWorkflows } from "./workflow-store.js";
@@ -183,7 +184,7 @@ async function applyMinionRequest(
     // Out of job: the minion name is the id, like minion_invalid.
     log("minion_tools_ignored", {
       id: name,
-      model,
+      model: formatModelEffort({ model, effort }).text,
       detail: `minion=${name} adapter=${adapter.command} reason="tools narrows claude only"`
     });
   }
@@ -418,7 +419,7 @@ export async function startJob(
     try {
       await mkdir(JOB_ROOT, { recursive: true, mode: 0o700 });
       await chmod(JOB_ROOT, 0o700);
-      void logJobEvent("started", { id, model: validRequest.model });
+      void logJobEvent("started", { id, model: formatModelEffort({ model: validRequest.model, effort: validRequest.effort }).text });
       await mkdir(jobDir, { mode: 0o700 });
       await chmod(jobDir, 0o700);
       if (isCancelled?.()) {
@@ -549,7 +550,7 @@ export async function startJob(
     cappedAt = maxTurns;
     const turns = turnPayload();
     markJobFinished(id, "cancelled", { turnsSeen: turns.current, maxTurns: turns.max });
-    void logJobEvent("cancelled", { id, model: validRequest.model, detail: `maxTurns=${maxTurns} reached` });
+    void logJobEvent("cancelled", { id, model: formatModelEffort({ model: validRequest.model, resolvedModel, effort: validRequest.effort }).text, detail: `maxTurns=${maxTurns} reached` });
     const frame = adapter.capStopFrame?.();
     if (frame !== undefined && stdin && !stdinBroken()) writeStdin(frame);
     else stopProcess();
@@ -578,7 +579,8 @@ export async function startJob(
   const emitPreview = () => {
     jobUI.setJob(id, {
       title,
-      model: displayModel(),
+      model: validRequest.model,
+      resolvedModel,
       effort: validRequest.effort,
       startedAt,
       previewLine: lastPreviewLine,
@@ -758,7 +760,7 @@ export async function startJob(
     clearTimeout(forceKillTimeout);
     clearTimeout(graceTimeout);
     clearInterval(statusInterval);
-    void logJobEvent(event, { id, model: validRequest.model, detail });
+    void logJobEvent(event, { id, model: formatModelEffort({ model: validRequest.model, resolvedModel, effort: validRequest.effort }).text, detail });
     const job = jobs.get(id);
     if (job) job.status = "finalizing";
     return true;
@@ -767,7 +769,8 @@ export async function startJob(
     formatJobFrontmatter({
       jobId: id,
       agent: adapter.name,
-      model: displayModel(),
+      model: validRequest.model,
+      resolvedModel,
       effort: validRequest.effort,
       ...usageFields(finalUsage),
       perModel: finalUsage?.perModel,

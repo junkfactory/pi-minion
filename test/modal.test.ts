@@ -294,8 +294,10 @@ describe("openJobPreview", () => {
     assert.equal(openModalCalls.length, 1);
     assert.equal(openModalCalls[0]!.id, id);
     assert.equal(openModalCalls[0]!.initial.title, "Step one");
-    assert.equal(openModalCalls[0]!.initial.model, "claude-opus-5-5");
+    assert.equal(openModalCalls[0]!.initial.model, "opus");
+    assert.equal(openModalCalls[0]!.initial.resolvedModel, "claude-opus-5-5");
     assert.deepEqual(finishCalls, [id]);
+    assert.match(renderReopenedModal(state), /claude\/claude-opus-5-5/);
     assert.match(renderReopenedModal(state), /Hello, world/);
   });
 
@@ -570,7 +572,8 @@ describe("loadJobIntoModal", () => {
       { type: "text", text: "replayed history live chunk" },
       { type: "toolCall", id: "toolu_live", name: "Bash" }
     ]);
-    assert.equal(state.model, "claude-opus-5-5");
+    assert.equal(state.model, "");
+    assert.equal(state.resolvedModel, "claude-opus-5-5");
   });
 
   it("drops a queue stranded by a step swap instead of writing it into the new step", () => {

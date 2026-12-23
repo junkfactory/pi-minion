@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import { formatTokenUsage } from "./minion.ui.js";
+import { formatModelEffort } from "./model-display.js";
 import type { ModelBreakdown, TokenCounts, UsageTotals } from "./adapters/types.js";
 import { truncate } from "./adapters/util.js";
 
@@ -172,6 +173,7 @@ export function formatJobFrontmatter(
     // Adapter-CLI identity ("claude"/"pi"/…), not a minion name — the report header names the CLI that ran the job, so the key intentionally stays `agent`.
     agent: string;
     model: string;
+    resolvedModel?: string;
     effort?: string;
     perModel?: ModelBreakdown[];
     maxBudgetUsd: number;
@@ -198,7 +200,11 @@ export function formatJobFrontmatter(
   return [
     `# Pi Minion: ${params.agent}`,
     "---",
-    `model: ${params.model}${params.effort ? ` (${params.effort})` : ""}`,
+    `model: ${formatModelEffort({
+      model: params.model,
+      resolvedModel: params.resolvedModel,
+      effort: params.effort
+    }).text}`,
     `job_id: ${params.jobId}`,
     ...(params.step ? [`step: ${params.step}`] : []),
     `token_usage: ${formatTokenUsage(params.inputTokens, params.outputTokens, params.cacheWriteTokens, params.cacheReadTokens)}${formatTokenModelBreakdown(params.perModel)}`,

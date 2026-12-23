@@ -8,10 +8,10 @@ import type { JobMetaEntry } from "./job-types.js";
 import { getAdapter, listAdapterNames, resolveAdapterForModel } from "./adapters/registry.js";
 import { getJobUI, JOB_ROOT, jobMeta } from "./job-store.js";
 import { logJobEvent } from "./log.js";
+import { formatModelEffort, formatStepsModelEffort } from "./model-display.js";
 import {
   formatScheduleLabel,
   scheduleIdsOwnedBySession,
-  scheduleModel,
   scheduleResolvedModel,
   schedules,
   stopSchedule
@@ -142,7 +142,8 @@ export async function loadJobIntoModal(
 ): Promise<void> {
   state.jobId = id;
   state.title = meta.title;
-  state.model = meta.resolvedModel ?? meta.model;
+  state.model = meta.model;
+  state.resolvedModel = meta.resolvedModel;
   state.effort = meta.effort;
   state.prompt = meta.prompt;
   // A running job's live count (seeded by openModal and by the ←/→ swap) wins;
@@ -181,7 +182,8 @@ export async function openJobPreview(
     id,
     {
       title: meta.title,
-      model: meta.resolvedModel ?? meta.model,
+      model: meta.model,
+      resolvedModel: meta.resolvedModel,
       effort: meta.effort,
       prompt: meta.prompt
     },
@@ -321,7 +323,15 @@ export async function openPiMinionsPicker(ctx: ExtensionContext): Promise<void> 
         })
       ) {
         stopSchedule(id);
-        void logJobEvent("unscheduled", { id, model: scheduleModel(schedule) });
+        const model =
+          schedule.kind === "workflow"
+            ? formatStepsModelEffort(schedule.def.steps)
+            : formatModelEffort({
+                model: schedule.request.model,
+                resolvedModel: scheduleResolvedModel(schedule),
+                effort: schedule.effort
+              }).text;
+        void logJobEvent("unscheduled", { id, model });
         ctx.ui.notify(`Pi minion schedule "${schedule.title}" stopped.`, "info");
       }
       return;

@@ -331,10 +331,14 @@ fail to start with an instructive error.
 **`/pi-minions` command (default key `alt+j`, see `shortcut` in
 `pi-minion.json`)** — opens a picker over currently running jobs (including
 runs started by a schedule), then a scrollable detail modal with the job's
-full streamed output. This session's schedules are listed after them as
-`⏱ <title> · <model> / <effort> · <cron> · next <time>` (prefixed with
-`<minion> minion ·` when the schedule names a minion); picking one asks to stop
-it. Running workflows are listed first as
+full streamed output. Models display as `<provider>/<model id> (<effort>)`,
+omitting the effort parenthetical when unknown; before a run resolves its
+model, the provider falls back to the adapter command, and a minion schedule
+that has not run yet drops its model segment entirely. This session's schedules
+are listed after them as
+`⏱ <title> · <provider>/<model id> (<effort>) · <cron> · next <time>` (prefixed
+with `<minion> minion ·` when the schedule names a minion); picking one asks to
+stop it. Running workflows are listed first as
 `⇉ <title> · <done>/<total> steps · <running step ids>`; picking one asks to
 cancel it.
 

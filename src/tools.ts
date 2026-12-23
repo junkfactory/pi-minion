@@ -23,7 +23,8 @@ import { MINION_DIR, listMinions, type MinionSummary } from "./minions.js";
 import { confirmWorkflow } from "./minion.ui.js";
 import { startWorkflowSession } from "./child-session.js";
 import { glyph } from "./glyphs.js";
-import { deriveJobTitle, distinctModels } from "./format.js";
+import { formatModelEffort, formatStepsModelEffort } from "./model-display.js";
+import { deriveJobTitle } from "./format.js";
 import { startJob, validateRequest } from "./job-runner.js";
 import {
   clearJobViews,
@@ -413,7 +414,7 @@ async function confirmWorkflowRequest(
   if (!answer.approved) {
     void logJobEvent("workflow_declined", {
       id,
-      model: distinctModels(request.steps),
+      model: formatStepsModelEffort(request.steps),
       detail: `title="${request.title}"`
     });
     return { declined: true, message: answer.message };
@@ -531,7 +532,7 @@ export function registerTools(pi: ExtensionAPI): void {
         getJobUI(ctx)
       );
       return textResult(
-        `Pi minion job ${id} (${validated.model}) is running in the background. Its result will post automatically to this transcript when it finishes — don't poll; track it only with list_pi_minions and cancel_pi_minion.`,
+        `Pi minion job ${id} (${formatModelEffort({ model: validated.model, effort: validated.effort }).text}) is running in the background. Its result will post automatically to this transcript when it finishes — don't poll; track it only with list_pi_minions and cancel_pi_minion.`,
         { id }
       );
     }
@@ -559,9 +560,14 @@ export function registerTools(pi: ExtensionAPI): void {
         );
       }
       stopJob(request.id);
+      const meta = jobMeta.get(request.id);
       void logJobEvent("cancelled", {
         id: request.id,
-        model: jobMeta.get(request.id)?.model ?? "unknown"
+        model: formatModelEffort({
+          model: meta?.model ?? "unknown",
+          resolvedModel: meta?.resolvedModel,
+          effort: meta?.effort
+        }).text
       });
       markJobFinished(request.id, "cancelled");
       clearJobViews(getJobUI(ctx), request.id);
@@ -666,7 +672,11 @@ export function registerTools(pi: ExtensionAPI): void {
           schedule.skipped++;
           void logJobEvent("skipped", {
             id,
-            model: request.model,
+            model: formatModelEffort({
+              model: schedule.request.model,
+              resolvedModel: scheduleResolvedModel(schedule),
+              effort: schedule.effort
+            }).text,
             detail: `running_job_id=${schedule.lastJobId}`
           });
           return;
@@ -692,7 +702,11 @@ export function registerTools(pi: ExtensionAPI): void {
                 return undefined;
               void logJobEvent("unscheduled", {
                 id,
-                model: request.model,
+                model: formatModelEffort({
+                  model: schedule.request.model,
+                  resolvedModel: scheduleResolvedModel(schedule),
+                  effort: schedule.effort
+                }).text,
                 detail: `self_stop job_id=${jobId}`
               });
               return `${id} "${title}" ended itself; the minion reported the task complete.`;
@@ -729,7 +743,7 @@ export function registerTools(pi: ExtensionAPI): void {
       });
       void logJobEvent("scheduled", {
         id,
-        model: request.model,
+        model: formatModelEffort({ model: request.model, effort: request.effort }).text,
         detail: `cron="${cron}"`
       });
       return textResult(
@@ -812,7 +826,14 @@ export function registerTools(pi: ExtensionAPI): void {
       stopSchedule(request.id);
       void logJobEvent("unscheduled", {
         id: request.id,
-        model: scheduleModel(schedule)
+        model:
+          schedule.kind === "workflow"
+            ? formatStepsModelEffort(schedule.def.steps)
+            : formatModelEffort({
+                model: schedule.request.model,
+                resolvedModel: scheduleResolvedModel(schedule),
+                effort: schedule.effort
+              }).text
       });
       if (schedule.kind === "workflow") {
         const running = isWorkflowRunning(workflows, schedule.lastWorkflowId);
@@ -921,7 +942,6 @@ export function registerTools(pi: ExtensionAPI): void {
       if (confirmed.declined)
         return declinedResult("scheduled workflow", confirmed.message);
       const { id, config, deps } = confirmed;
-      const models = distinctModels(request.steps);
       const job = new Cron(cron, () => {
         tickWorkflowSchedule(id, deps);
       });
@@ -942,7 +962,7 @@ export function registerTools(pi: ExtensionAPI): void {
       });
       void logJobEvent("scheduled", {
         id,
-        model: models,
+        model: formatStepsModelEffort(request.steps),
         detail: `cron="${cron}" workflow="${request.title}"`
       });
       return textResult(
